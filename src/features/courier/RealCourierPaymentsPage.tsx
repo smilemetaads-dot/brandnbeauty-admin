@@ -289,14 +289,14 @@ export function RealCourierPaymentsPage({ orders: initialOrders = [] }: RealCour
     setStatusMessage("");
     try {
       const result = await bookCourier({
-        codAmount: bookingOrder.due_amount || bookingOrder.total,
+        codAmount: bookingOrder.total,
         consignmentId: String(form.get("consignment_id") ?? "").trim(),
         deliveryFee: Number(form.get("delivery_fee") ?? 0),
         orderId: bookingOrder.id,
         provider,
         trackingCode: String(form.get("tracking_code") ?? "").trim(),
       });
-      setStatusMessage(result.message ?? "Courier booking saved.");
+      setStatusMessage(result.message ?? "Manual carrier reference saved; external acceptance not verified.");
       setBookingOrder(null);
       await loadOrders();
     } catch (error) {
@@ -373,11 +373,11 @@ export function RealCourierPaymentsPage({ orders: initialOrders = [] }: RealCour
             </label>
             <label className="text-sm font-semibold text-slate-700">
               Tracking code
-              <input className="mt-2 w-full rounded-2xl border border-slate-300 px-4 py-3" defaultValue={bookingOrder.courier_tracking_id ?? ""} name="tracking_code" placeholder="Courier tracking code" />
+              <input className="mt-2 w-full rounded-2xl border border-slate-300 px-4 py-3" defaultValue={bookingOrder.courier_tracking_id ?? ""} name="tracking_code" placeholder="Carrier-issued tracking code (or consignment ID)" />
             </label>
             <label className="text-sm font-semibold text-slate-700">
               Consignment ID
-              <input className="mt-2 w-full rounded-2xl border border-slate-300 px-4 py-3" name="consignment_id" placeholder="Optional consignment ID" />
+              <input className="mt-2 w-full rounded-2xl border border-slate-300 px-4 py-3" name="consignment_id" placeholder="Consignment ID (or tracking code required)" />
             </label>
             <label className="text-sm font-semibold text-slate-700">
               Courier cost (BDT)
@@ -385,14 +385,14 @@ export function RealCourierPaymentsPage({ orders: initialOrders = [] }: RealCour
             </label>
             <div className="flex justify-end gap-3 md:col-span-2">
               <button className="rounded-2xl border border-slate-300 px-5 py-3 text-sm font-semibold text-slate-700" disabled={isBooking} onClick={() => setBookingOrder(null)} type="button">Cancel</button>
-              <button className="rounded-2xl bg-[#5E7F85] px-5 py-3 text-sm font-bold text-white disabled:bg-slate-300" disabled={isBooking} type="submit">{isBooking ? "Saving..." : "Save Booking & COD"}</button>
+              <button className="rounded-2xl bg-[#5E7F85] px-5 py-3 text-sm font-bold text-white disabled:bg-slate-300" disabled={isBooking} type="submit">{isBooking ? "Saving..." : "Save Manual Reference & COD"}</button>
             </div>
           </form>
         ) : null}
 
         {syncOrder ? (
           <form className="grid gap-4 rounded-[1.5rem] border border-[#5E7F85]/25 bg-white p-5 shadow-sm md:grid-cols-2" onSubmit={handleCourierSync}>
-            <div className="md:col-span-2"><div className="text-xs font-bold uppercase tracking-[0.16em] text-[#5E7F85]">Delivery Update</div><h2 className="mt-2 text-xl font-bold text-slate-950">{syncOrder.order_number ?? `BNB-${syncOrder.id}`}</h2><p className="mt-1 text-sm text-slate-500">Delivered creates a COD collection. Returned records the courier outcome; sellable inventory changes only after warehouse receiving and inspection.</p></div>
+            <div className="md:col-span-2"><div className="text-xs font-bold uppercase tracking-[0.16em] text-[#5E7F85]">Delivery Update</div><h2 className="mt-2 text-xl font-bold text-slate-950">{syncOrder.order_number ?? `BNB-${syncOrder.id}`}</h2><p className="mt-1 text-sm text-slate-500">Delivered records delivery only, not COD collection. Finance records actual cash evidence separately. Returned preserves existing financial evidence; sellable inventory changes only after warehouse inspection.</p></div>
             <label className="text-sm font-semibold text-slate-700">Courier result<select className="mt-2 w-full rounded-2xl border border-slate-300 bg-white px-4 py-3" name="status"><option value="delivered">Delivered</option><option value="returned">Returned</option></select></label>
             <label className="text-sm font-semibold text-slate-700">Operational note<input className="mt-2 w-full rounded-2xl border border-slate-300 px-4 py-3" name="note" placeholder="Required for returned parcels" /></label>
             <div className="flex justify-end gap-3 md:col-span-2"><button className="rounded-2xl border border-slate-300 px-5 py-3 text-sm font-semibold text-slate-700" disabled={isSyncing} onClick={() => setSyncOrder(null)} type="button">Cancel</button><button className="rounded-2xl bg-[#5E7F85] px-5 py-3 text-sm font-bold text-white disabled:bg-slate-300" disabled={isSyncing} type="submit">{isSyncing ? "Updating..." : "Confirm Courier Result"}</button></div>
