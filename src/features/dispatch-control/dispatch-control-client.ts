@@ -44,7 +44,11 @@ export type DispatchBatch = {
   pending_count: number | string;
 };
 
+type Page={page:number;page_size:number;total:number;total_pages:number;has_next:boolean;has_previous:boolean};
 export type DispatchData = {
+  pagination:Page;
+  batch_pagination:Page;
+  providers:string[];
   summary: {
     packed: number;
     cleared: number;
@@ -62,8 +66,9 @@ async function request(
   method: "GET" | "POST",
   body?: Record<string, unknown>,
   signal?: AbortSignal,
+  query?:{page:number;batchPage:number;view:string;provider:string},
 ) {
-  const response = await fetch(ENDPOINT, {
+  const response = await fetch(query?ENDPOINT+"?"+new URLSearchParams({page:String(query.page),page_size:"50",batch_page:String(query.batchPage),batch_page_size:"30",view:query.view,provider:query.provider}):ENDPOINT, {
     method,
     cache: "no-store",
     headers: adminAuthHeaders({ "Content-Type": "application/json" }),
@@ -87,8 +92,8 @@ async function request(
   return payload;
 }
 
-export async function loadDispatchControl(signal?: AbortSignal): Promise<DispatchData> {
-  return await request("GET", undefined, signal) as unknown as DispatchData;
+export async function loadDispatchControl(signal?: AbortSignal,query?:{page:number;batchPage:number;view:string;provider:string}): Promise<DispatchData> {
+  return await request("GET", undefined, signal,query) as unknown as DispatchData;
 }
 
 export async function createDispatchBatch(provider: string, orderIds: string[]) {

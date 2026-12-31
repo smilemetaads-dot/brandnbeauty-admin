@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 
+import { ShipmentRegister } from "./ShipmentRegister";
 import { AdminShell } from "@/components/admin/AdminShell";
 import {
   bookCourier,
@@ -487,6 +488,7 @@ export function RealCourierPaymentsPage({ orders: initialOrders = [] }: RealCour
             </div>
           </section>
         ) : null}
+        <ShipmentRegister/>
       </div>
     </AdminShell>
   );
