@@ -20,13 +20,8 @@ function runtimeDefaultBnbApiBaseUrl() {
 }
 
 export function getBnbApiBaseUrl() {
-  const configured =
-    process.env.NEXT_PUBLIC_BNB_API_BASE_URL?.trim() ||
-    process.env.NEXT_PUBLIC_BACKEND_URL?.trim();
-
-  return normalizeBnbApiBaseUrl(
-    configured || runtimeDefaultBnbApiBaseUrl(),
-  );
+  // QA ONLY. Never fall back to production from this branch.
+  return "/api/commerce-stage/php";
 }
 
 export function bnbApiUrl(endpoint: string) {
@@ -105,34 +100,6 @@ function normalizeAbsoluteBnbAssetUrl(value: string) {
   }
 }
 
-export function bnbApiAssetUrl(
-  path: string | null | undefined,
-  fallback?: string | null,
-) {
-  if (!path) return fallback ?? null;
-  const mapped = resolveLegacyMediaUrl(path);
-  if (mapped) return mapped;
-  if (/^https?:\/\//i.test(path)) return normalizeAbsoluteBnbAssetUrl(path);
-
-  try {
-    const apiBase = new URL(getBnbApiBaseUrl());
-    const normalizedPath = normalizeBackendAssetPath(path);
-
-    if (normalizedPath === "/php" || normalizedPath.startsWith("/php/")) {
-      return `${apiBase.origin}${normalizedPath}`;
-    }
-
-    if (path.startsWith("/uploads/")) {
-      return `${apiBase.origin}${path}`;
-    }
-
-    if (path.startsWith("/BrandnBeauty/")) {
-      return `${apiBase.origin}${path}`;
-    }
-  } catch {
-    return fallback ?? null;
-  }
-
-  if (path.startsWith("/")) return path;
-  return bnbApiUrl(path);
+export function bnbApiAssetUrl(path: string | null | undefined, fallback?: string|null) {
+  return path?.startsWith("/products/") ? path : (fallback??null);
 }

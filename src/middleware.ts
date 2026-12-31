@@ -1,3 +1,4 @@
+import {previewGate,applyPreviewCookie} from "@/lib/commerce-preview-gate";
 import { type NextRequest, NextResponse } from "next/server";
 
 const ADMIN_TOKEN_COOKIE = "brandnbeauty_admin_token";
@@ -15,7 +16,7 @@ function isPublicAsset(pathname: string) {
   );
 }
 
-export function middleware(request: NextRequest) {
+function existingAdminMiddleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
   if (isPublicAsset(pathname)) {
@@ -44,6 +45,6 @@ export function middleware(request: NextRequest) {
   return NextResponse.next();
 }
 
-export const config = {
-  matcher: ["/((?!_next/static|_next/image|api|favicon.ico).*)"],
-};
+
+export async function middleware(request:NextRequest){const gate=await previewGate(request);if(gate.deny)return gate.deny;const path=request.nextUrl.pathname;if(path.startsWith("/legacy-workspaces")||path.startsWith("/api/")&&!path.startsWith("/api/commerce-stage/php/"))return new NextResponse("Not available in commerce QA",{status:404});return applyPreviewCookie(existingAdminMiddleware(request),gate.issue);}
+export const config={matcher:["/:path*"]};

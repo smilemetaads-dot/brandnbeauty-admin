@@ -28,7 +28,7 @@ export default function RootLayout({
       lang="en"
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
-      <body className="min-h-full flex flex-col">{children}</body>
+      <body className="min-h-full flex flex-col"><div role="status" style={{background:"#164e63",color:"#fff",padding:"8px",textAlign:"center",fontSize:"13px"}}>Private Commerce QA — synthetic data only; checkout quote only, no live orders.</div>{children}</body>
     </html>
   );
 }
