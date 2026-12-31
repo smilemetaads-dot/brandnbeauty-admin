@@ -57,5 +57,5 @@ export function permissionForAdminPath(pathname: string): string {
       : normalized === prefix || normalized.startsWith(`${prefix}/`),
   );
 
-  return match?.[1] ?? "dashboard.view";
+  return match?.[1] ?? "access.unmapped";
 }

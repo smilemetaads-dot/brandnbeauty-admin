@@ -43,8 +43,8 @@ export function AdminAccessBoundary({ children }: { children: ReactNode }) {
   );
 
   const allowed =
-    context?.isSuperAdmin === true ||
-    context?.permissionKeys.includes(requiredPermission) === true;
+    (context?.schemaReady === true && context?.isSuperAdmin === true && requiredPermission !== 'access.unmapped') ||
+    (context?.schemaReady === true && requiredPermission !== 'access.unmapped' && context?.permissionKeys.includes(requiredPermission) === true);
 
   if (status === "loading") {
     return (
