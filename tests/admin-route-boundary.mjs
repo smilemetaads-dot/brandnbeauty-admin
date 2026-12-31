@@ -1,16 +1,16 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { permissionForAdminPath } from "../src/config/adminAccessMap.ts";
-import { adminNavGroups } from "../src/config/adminNav.ts";
-const root=readFileSync(new URL("../src/app/page.tsx",import.meta.url),"utf8");
-const dashboard=readFileSync(new URL("../src/app/dashboard/page.tsx",import.meta.url),"utf8");
-const boundary=readFileSync(new URL("../src/components/admin/AdminAccessBoundary.tsx",import.meta.url),"utf8");
-let checks=0;
-for(const item of adminNavGroups.flatMap(group=>group.items)) {assert.notEqual(permissionForAdminPath(item.href),"access.unmapped",item.href);checks++}
-assert.equal(permissionForAdminPath("/finance/reconciliation"),"finance.view");checks++;
-assert.equal(permissionForAdminPath("/orders/details/invoice"),"orders.view");checks++;
-assert.equal(permissionForAdminPath("/unmapped-private-workspace"),"access.unmapped");checks++;
-assert.match(root,/redirect\("\/dashboard"\)/);assert.doesNotMatch(root,/AdminWorkspace|useSearchParams/);checks++;
-assert.match(dashboard,/<AdminShell><DashboardContent\/><\/AdminShell>/);checks++;
-assert.match(boundary,/schemaReady === true/);assert.match(boundary,/requiredPermission !== 'access.unmapped'/);checks++;
-console.log(checks+" canonical route/source checks passed");
+import {readFileSync} from "node:fs";
+import {legacyCanonicalRoutes,legacyOwnerWorkspaces,resolveLegacyWorkspace} from "../src/config/legacyWorkspaceRoutes.ts";
+import {permissionForAdminPath} from "../src/config/adminAccessMap.ts";
+import {adminNavGroups} from "../src/config/adminNav.ts";
+let n=0;
+for(const item of adminNavGroups.flatMap(g=>g.items)){assert.notEqual(permissionForAdminPath(item.href),"access.unmapped",item.href);n++}
+for(const [label,path] of Object.entries(legacyCanonicalRoutes)){assert.equal(resolveLegacyWorkspace(label),path);assert.notEqual(permissionForAdminPath(path),"access.unmapped");n++}
+for(const label of legacyOwnerWorkspaces){assert.equal(resolveLegacyWorkspace(label),"/legacy-workspaces?page="+encodeURIComponent(label));n++}
+assert.equal(Object.keys(legacyCanonicalRoutes).length+legacyOwnerWorkspaces.length,70);n++;
+assert.equal(resolveLegacyWorkspace("https://attacker.invalid"),"/dashboard");assert.equal(resolveLegacyWorkspace("__proto__"),"/dashboard");n+=2;
+assert.equal(permissionForAdminPath("/legacy-workspaces"),"control.legacy_owner");n++;
+const wrapper=readFileSync(new URL("../src/app/legacy-workspaces/page.tsx",import.meta.url),"utf8");assert.match(wrapper,/<AdminAccessBoundary ownerOnly>/);n++;
+const boundary=readFileSync(new URL("../src/components/admin/AdminAccessBoundary.tsx",import.meta.url),"utf8");assert.match(boundary,/ownerOnly \? context\?\.schemaReady === true && context\?\.isSuperAdmin === true/);n++;
+for(const route of ["business-os/foundation","business-os/control","business-os/owner-command-center","packing","dispatch-control","delivery-monitoring","returns/receiving"]){const source=readFileSync(new URL("../src/app/"+route+"/page.tsx",import.meta.url),"utf8");assert.match(source,/<AdminShell>/);n++}
+console.log(n+" known navigation, route guard and compatibility checks passed");

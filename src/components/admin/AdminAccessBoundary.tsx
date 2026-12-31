@@ -10,7 +10,7 @@ import {
   type AdminAccessContext,
 } from "@/lib/admin-access";
 
-export function AdminAccessBoundary({ children }: { children: ReactNode }) {
+export function AdminAccessBoundary({ children,ownerOnly=false }: { children: ReactNode; ownerOnly?: boolean }) {
   const pathname = usePathname();
   const [context, setContext] = useState<AdminAccessContext | null>(null);
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
@@ -42,7 +42,7 @@ export function AdminAccessBoundary({ children }: { children: ReactNode }) {
     [pathname],
   );
 
-  const allowed =
+  const allowed = ownerOnly ? context?.schemaReady === true && context?.isSuperAdmin === true :
     (context?.schemaReady === true && context?.isSuperAdmin === true && requiredPermission !== 'access.unmapped') ||
     (context?.schemaReady === true && requiredPermission !== 'access.unmapped' && context?.permissionKeys.includes(requiredPermission) === true);
 

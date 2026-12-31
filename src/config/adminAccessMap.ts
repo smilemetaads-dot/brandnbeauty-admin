@@ -13,7 +13,7 @@ const accessRules: Array<[string, string]> = [
   ["/orders/details", "orders.view"],
   ["/orders", "orders.view"],
   ["/packing", "orders.pack"],
-  ["/dispatch-control", "orders.view"],
+  ["/dispatch-control", "courier.view"],
   ["/delivery-monitoring", "orders.view"],
   ["/returns", "orders.view"],
   ["/courier", "courier.view"],
@@ -38,6 +38,7 @@ const accessRules: Array<[string, string]> = [
   ["/tracking", "growth.view"],
   ["/marketing", "growth.view"],
 
+  ["/legacy-workspaces", "control.legacy_owner"],
   ["/roles", "control.view"],
   ["/settings", "settings.view"],
   ["/business-os", "control.view"],

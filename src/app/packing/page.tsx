@@ -1,5 +1,6 @@
+import { AdminShell } from "@/components/admin/AdminShell";
 import { LivePackingDeskWorkspace } from "@/features/packing/LivePackingDeskWorkspace";
 
 export default function PackingPage() {
-  return <LivePackingDeskWorkspace />;
+  return <AdminShell><LivePackingDeskWorkspace /></AdminShell>;
 }
