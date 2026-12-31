@@ -57,7 +57,9 @@ export type PackingOrder = {
   legacy_packed_without_session: boolean;
 };
 
+export type QueuePage = {page:number;page_size:number;total:number;total_pages:number;has_next:boolean;has_previous:boolean};
 export type PackingData = {
+  pagination: QueuePage;
   summary: {
     confirmed: number;
     processing: number;
@@ -75,11 +77,12 @@ async function packingRequest(
   method: "GET" | "POST",
   body?: Record<string, unknown>,
   signal?: AbortSignal,
+  query?: {page:number;view:string;search:string;orderId?:string},
 ) {
-  const response = await fetch(ENDPOINT, {
+  const response = await fetch(query ? ENDPOINT+"?"+new URLSearchParams({page:String(query.page),page_size:"50",view:query.view,...(query.orderId?{order_id:query.orderId}:{})}) : ENDPOINT, {
     method,
     cache: "no-store",
-    headers: adminAuthHeaders({ "Content-Type": "application/json" }),
+    headers: adminAuthHeaders({ "Content-Type": "application/json", ...(query?.search ? {"X-Order-Search":encodeURIComponent(query.search)} : {}) }),
     body: method === "POST" ? JSON.stringify(body ?? {}) : undefined,
     signal,
   });
@@ -97,8 +100,8 @@ async function packingRequest(
   return payload;
 }
 
-export async function loadPackingDesk(signal?: AbortSignal): Promise<PackingData> {
-  return await packingRequest("GET", undefined, signal) as unknown as PackingData;
+export async function loadPackingDesk(signal?: AbortSignal, query?: {page:number;view:string;search:string;orderId?:string}): Promise<PackingData> {
+  return await packingRequest("GET", undefined, signal,query) as unknown as PackingData;
 }
 
 export async function startPacking(orderId: string) {

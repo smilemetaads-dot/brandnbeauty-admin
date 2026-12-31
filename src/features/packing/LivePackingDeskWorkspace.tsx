@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   completePacking,
   loadPackingDesk,
@@ -39,8 +39,10 @@ export function LivePackingDeskWorkspace({
 }: LivePackingDeskWorkspaceProps) {
   const [data,setData]=useState<PackingData|null>(null);
   const [activeId,setActiveId]=useState("");
-  const [query,setQuery]=useState("");
-  const [view,setView]=useState("Active queue");
+  const [query,setQuery]=useState(initialOrderId?.replace(/\D+/g,"")||"");
+  const [page,setPage]=useState(1);
+  const sequence=useRef(0);
+  const [view,setView]=useState(initialOrderId?"All":"Active queue");
   const [loading,setLoading]=useState(true);
   const [error,setError]=useState("");
   const [notice,setNotice]=useState("");
@@ -50,9 +52,12 @@ export function LivePackingDeskWorkspace({
   const requestedId=(initialOrderId || "").replace(/\D+/g,"");
 
   const refresh=useCallback(async(signal?:AbortSignal)=>{
+    const seq=++sequence.current;
     setLoading(true);setError("");
     try{
-      const next=await loadPackingDesk(signal);
+      const next=await loadPackingDesk(signal,{page,view:({"Active queue":"active","In packing":"processing","Confirmed":"confirmed","Packed":"packed","All":"all"} as Record<string,string>)[view]||"all",search:query,orderId:requestedId&&query===requestedId&&view==="All"?requestedId:undefined});
+      if(signal?.aborted||seq!==sequence.current)return;
+      if(!next.pagination)throw new Error("Packing pagination unavailable; update the backend before using this workspace.");
       setData(next);
       setActiveId(current=>{
         if(current && next.orders.some(order=>order.order_id===current)) return current;
@@ -62,38 +67,23 @@ export function LivePackingDeskWorkspace({
           || "";
       });
     }catch(problem){
-      if(!signal?.aborted){
+      if(!signal?.aborted&&seq===sequence.current){
+        setData(null);
         setError(problem instanceof Error ? problem.message : "Packing Desk could not be loaded.");
       }
     }finally{
-      if(!signal?.aborted)setLoading(false);
+      if(!signal?.aborted&&seq===sequence.current)setLoading(false);
     }
-  },[requestedId]);
+  },[requestedId,page,view,query]);
 
   useEffect(()=>{
     const controller=new AbortController();
-    const id=window.setTimeout(()=>void refresh(controller.signal),0);
+    const id=window.setTimeout(()=>void refresh(controller.signal),200);
     return()=>{window.clearTimeout(id);controller.abort();}
   },[refresh]);
 
-  const rows=useMemo(()=>{
-    const all=data?.orders ?? [];
-    return all.filter(order=>{
-      const haystack=`${order.order_id} ${order.customer_name} ${order.customer_phone} ${order.address} ${order.city}`.toLowerCase();
-      const matchesQuery=!query || haystack.includes(query.toLowerCase());
-      const matchesView=
-        view==="All" ||
-        (view==="Active queue" && order.order_status!=="packed") ||
-        (view==="Confirmed" && order.order_status==="confirmed") ||
-        (view==="In packing" && order.order_status==="processing") ||
-        (view==="Packed" && order.order_status==="packed");
-      return matchesQuery && matchesView;
-    });
-  },[data,query,view]);
-
-  const active=(data?.orders ?? []).find(order=>order.order_id===activeId)
-    || rows[0]
-    || null;
+  const rows=data?.orders??[];
+  const active=loading?null:rows.find(order=>order.order_id===activeId)||rows[0]||null;
 
   useEffect(()=>{
     setNote(active?.session?.packing_note ?? "");
@@ -147,7 +137,7 @@ export function LivePackingDeskWorkspace({
         <h1 className="mt-2 text-[28px] font-bold tracking-[-.035em] text-[#17231f] sm:text-[32px]">Packing Desk</h1>
         <p className="mt-1.5 max-w-3xl text-[12.5px] leading-5 text-[#66736d]">Every packed order now needs a persisted packing session: item quantity verification, packing slip, address-label match and parcel-seal check. AI Packing remains disabled.</p>
       </div>
-      <button onClick={()=>void refresh()} className="h-10 rounded-xl border bg-white px-4 text-[9px] font-bold text-[#596962]">{loading?"Refreshing…":"Refresh"}</button>
+      <button disabled={loading||Boolean(saving)} onClick={()=>void refresh()} className="h-10 rounded-xl border bg-white px-4 text-[9px] font-bold text-[#596962]">{loading?"Refreshing…":"Refresh"}</button>
     </section>
 
     {error?<div className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-[10px] font-semibold text-rose-700">{error}</div>:null}
@@ -155,24 +145,29 @@ export function LivePackingDeskWorkspace({
 
     <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
       {[
-        ["Confirmed",data?.summary.confirmed??0],
-        ["In packing",data?.summary.processing??0],
-        ["Ready",data?.summary.ready??0],
-        ["Packed",data?.summary.packed??0],
-        ["Legacy packed/no session",data?.summary.legacy_packed_without_session??0],
+        ["Confirmed",data?.summary.confirmed??"—"],
+        ["In packing",data?.summary.processing??"—"],
+        ["Ready",data?.summary.ready??"—"],
+        ["Packed",data?.summary.packed??"—"],
+        ["Legacy packed/no session",data?.summary.legacy_packed_without_session??"—"],
       ].map(([label,value])=><article key={String(label)} className="rounded-2xl border border-[#e2e8e5] bg-white p-4"><p className="text-[7px] font-bold uppercase tracking-[.1em] text-[#87928d]">{label}</p><strong className="mt-3 block text-[22px] text-[#17231f]">{value}</strong></article>)}
     </section>
 
     <section className="grid gap-5 xl:grid-cols-[370px_1fr]">
       <aside className="rounded-2xl border border-[#e2e8e5] bg-white">
         <div className="space-y-3 border-b p-4">
-          <input value={query} onChange={event=>setQuery(event.target.value)} placeholder="Search order / customer / phone" className="h-10 w-full rounded-xl border px-3 text-[9px] outline-none"/>
+          <input value={query} disabled={Boolean(saving)} onChange={event=>{++sequence.current;setPage(1);setQuery(event.target.value);setData(null);setLoading(true);}} placeholder="Search order / customer / phone" className="h-10 w-full rounded-xl border px-3 text-[9px] outline-none"/>
           <div className="grid grid-cols-3 gap-2">
-            {["Active queue","In packing","Packed"].map(label=><button key={label} onClick={()=>setView(label)} className={`h-8 rounded-lg border px-2 text-[7.5px] font-bold ${view===label?"bg-[#edf3f4] text-[#315e64]":"bg-white text-[#738079]"}`}>{label}</button>)}
+            {["All","Active queue","Confirmed","In packing","Packed"].map(label=><button key={label} disabled={Boolean(saving)} onClick={()=>{if(view===label&&page===1)return;++sequence.current;setView(label);setPage(1);setData(null);setLoading(true);}} className={`h-8 rounded-lg border px-2 text-[7.5px] font-bold ${view===label?"bg-[#edf3f4] text-[#315e64]":"bg-white text-[#738079]"}`}>{label}</button>)}
           </div>
         </div>
+        <div className="flex items-center justify-between gap-2 border-b p-3 text-xs">
+          <button disabled={loading||Boolean(saving)||!data?.pagination.has_previous} onClick={()=>{++sequence.current;setPage((data?.pagination.page??1)-1);setData(null);setLoading(true);}}>Previous</button>
+          <span>{data?.pagination? `${data.pagination.total} matches · ${data.pagination.page}/${data.pagination.total_pages}` : loading?"Loading queue…":"Queue unavailable"}</span>
+          <button disabled={loading||Boolean(saving)||!data?.pagination.has_next} onClick={()=>{++sequence.current;setPage((data?.pagination.page??1)+1);setData(null);setLoading(true);}}>Next</button>
+        </div>
         <div className="max-h-[650px] divide-y overflow-y-auto">
-          {rows.length===0?<div className="p-5 text-[9px] text-[#7d8983]">No packing orders match this view.</div>:rows.map(order=><button key={order.order_id} onClick={()=>setActiveId(order.order_id)} className={`block w-full p-4 text-left transition ${active?.order_id===order.order_id?"bg-[#f7faf9]":"hover:bg-[#fafbfa]"}`}><div className="flex items-start justify-between gap-3"><div className="min-w-0"><b className="block truncate text-[10px] text-[#405049]">Order #{order.order_id}</b><p className="mt-1 truncate text-[8px] text-[#7d8983]">{order.customer_name} · {money(order.total_amount)}</p></div><span className={`shrink-0 rounded-full px-2 py-1 text-[7px] font-bold ${statusTone(order.order_status)}`}>{order.order_status.toUpperCase()}</span></div></button>)}
+          {loading?<div className="p-4 text-xs">Loading queue…</div>:rows.length===0?<div className="p-5 text-[9px] text-[#7d8983]">No packing orders match this view.</div>:rows.map(order=><button key={order.order_id} onClick={()=>setActiveId(order.order_id)} className={`block w-full p-4 text-left transition ${active?.order_id===order.order_id?"bg-[#f7faf9]":"hover:bg-[#fafbfa]"}`}><div className="flex items-start justify-between gap-3"><div className="min-w-0"><b className="block truncate text-[10px] text-[#405049]">Order #{order.order_id}</b><p className="mt-1 truncate text-[8px] text-[#7d8983]">{order.customer_name} · {money(order.total_amount)}</p></div><span className={`shrink-0 rounded-full px-2 py-1 text-[7px] font-bold ${statusTone(order.order_status)}`}>{order.order_status.toUpperCase()}</span></div></button>)}
         </div>
       </aside>
 

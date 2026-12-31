@@ -31,6 +31,7 @@ export type ReturnOrder = {
 };
 
 export type ReturnReceivingData = {
+  pagination: {page:number;page_size:number;total:number;total_pages:number;has_next:boolean;has_previous:boolean};
   summary: {
     returned_orders: number;
     pending_receiving: number;
@@ -43,10 +44,10 @@ export type ReturnReceivingData = {
 
 const ENDPOINT = bnbApiUrl("manage_return_receiving.php");
 
-export async function loadReturnReceiving(signal?: AbortSignal): Promise<ReturnReceivingData> {
-  const response = await fetch(ENDPOINT, {
+export async function loadReturnReceiving(signal?: AbortSignal,query?:{page:number;view:string;search:string}): Promise<ReturnReceivingData> {
+  const response = await fetch(query?ENDPOINT+"?"+new URLSearchParams({page:String(query.page),page_size:"50",view:query.view}):ENDPOINT, {
     cache: "no-store",
-    headers: adminAuthHeaders({ "Content-Type": "application/json" }),
+    headers: adminAuthHeaders({ "Content-Type": "application/json",...(query?.search?{"X-Order-Search":encodeURIComponent(query.search)}:{}) }),
     signal,
   });
   const payload = await response.json().catch(() => ({})) as ReturnReceivingData & { success?: boolean; message?: string };
