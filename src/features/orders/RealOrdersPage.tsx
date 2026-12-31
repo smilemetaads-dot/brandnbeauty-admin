@@ -1,7 +1,7 @@
 ﻿"use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { AdminShell } from "@/components/admin/AdminShell";
 import { adminAuthHeaders } from "@/lib/admin-auth";
@@ -35,6 +35,10 @@ type OrderRecord = {
 type MysqlOrderRow = {
   id?: unknown;
   order_id?: unknown;
+  order_number?: unknown;
+  subtotal_amount?: unknown;
+  order_note?: unknown;
+  city?: unknown;
   customer_name?: unknown;
   customer_phone?: unknown;
   phone?: unknown;
@@ -64,6 +68,8 @@ type ApiResponse = {
   orders?: unknown;
   message?: string;
   error?: string;
+  pagination?: {page:number;page_size:number;total:number;total_pages:number;has_next:boolean;has_previous:boolean};
+  summary?: {all_orders:number;new_orders:number;in_progress:number;delivered:number};
 };
 
 type BadgeTone = "neutral" | "brand" | "good" | "warn" | "bad";
@@ -84,7 +90,9 @@ const STATUS_LABELS: Record<string, string> = {
 
 const STATUS_FILTERS = [
   { label: "All Orders", value: "all" },
-  { label: "New Orders", value: "pending" },
+  { label: "New Orders (all)", value: "new_orders" },
+  { label: "New Order", value: "pending" },
+  { label: "In Progress", value: "in_progress" },
   { label: "Confirmed", value: "confirmed" },
   { label: "Processing", value: "processing" },
   { label: "Packed", value: "packed" },
@@ -107,6 +115,7 @@ const ZONE_FILTERS = [
   { label: "Dhaka City", value: "dhaka_city" },
   { label: "Dhaka Sub Area", value: "dhaka_sub_area" },
   { label: "Outside Dhaka", value: "outside_dhaka" },
+  { label: "Unknown / historical", value: "unknown" },
 ];
 
 const NEXT_STATUS_ACTIONS: Record<string, { label: string; nextStatus: string }> = {
@@ -135,7 +144,7 @@ function normalizeMysqlOrder(row: MysqlOrderRow): OrderRecord {
   const id = toStringValue(row.id || row.order_id);
 
   return {
-    area: toStringValue(row.area),
+    area: toStringValue(row.area || row.city),
     created_at: toStringValue(row.created_at),
     customer_address: toStringValue(row.customer_address || row.address),
     customer_name: toStringValue(row.customer_name) || "Customer",
@@ -145,14 +154,14 @@ function normalizeMysqlOrder(row: MysqlOrderRow): OrderRecord {
     district: toStringValue(row.district),
     id,
     item_count: toNumberValue(row.item_count),
-    notes: toStringValue(row.notes),
-    order_number: toStringValue(row.order_id || row.id),
+    notes: toStringValue(row.notes || row.order_note),
+    order_number: toStringValue(row.order_number || row.order_id || row.id),
     order_status: toStringValue(row.order_status || row.status || "pending"),
-    payment_method: toStringValue(row.payment_method || "cod"),
-    payment_status: toStringValue(row.payment_status || "pending"),
+    payment_method: toStringValue(row.payment_method),
+    payment_status: toStringValue(row.payment_status),
     sourcing_item_count: toNumberValue(row.sourcing_item_count),
     status_updated_at: toStringValue(row.status_updated_at),
-    subtotal: toNumberValue(row.subtotal),
+    subtotal: toNumberValue(row.subtotal || row.subtotal_amount),
     total_amount: toNumberValue(row.total_amount),
     total_quantity: toNumberValue(row.total_quantity),
   };
@@ -223,34 +232,14 @@ function statusTone(status?: string): BadgeTone {
 }
 
 function formatPayment(order: OrderRecord): string {
-  const method = `${order.payment_method || ""} ${order.payment_status || ""}`.toLowerCase();
-  if (method.includes("paid")) {
-    return "COD Paid";
-  }
-
-  return "Cash on Delivery";
+  const method=(order.payment_method||"").trim();
+  return /^(cod|cash[ _-]*on[ _-]*delivery)$/i.test(method)?"Cash on Delivery":method||"Payment method unknown";
 }
 
 function getDeliveryLabel(order: OrderRecord): string {
-  return order.delivery_zone || order.area || order.district || "Delivery area unavailable";
-}
-
-function getZoneValue(order: OrderRecord): string {
-  const label = getDeliveryLabel(order).toLowerCase();
-
-  if (label.includes("sub")) {
-    return "dhaka_sub_area";
-  }
-
-  if (label.includes("outside")) {
-    return "outside_dhaka";
-  }
-
-  if (label.includes("dhaka")) {
-    return "dhaka_city";
-  }
-
-  return "all";
+  const labels:Record<string,string>={dhaka_city:"Dhaka City",dhaka_sub_area:"Dhaka Sub Area",outside_dhaka:"Outside Dhaka"};
+  const zone=labels[order.delivery_zone||""];
+  return zone || (order.area||order.district ? `Zone unknown · ${order.area||order.district}` : "Delivery zone unknown");
 }
 
 function getItemSummary(order: OrderRecord): string {
@@ -263,46 +252,6 @@ function getItemSummary(order: OrderRecord): string {
 
   const lineLabel = lines === 1 ? "1 item line" : `${lines || 1} item lines`;
   return quantity ? `${lineLabel}, Qty ${quantity}` : lineLabel;
-}
-
-function matchesDateFilter(order: OrderRecord, filter: string): boolean {
-  if (filter === "all") {
-    return true;
-  }
-
-  if (!order.created_at) {
-    return false;
-  }
-
-  const created = new Date(order.created_at).getTime();
-  if (Number.isNaN(created)) {
-    return false;
-  }
-
-  const now = new Date();
-
-  if (filter === "today") {
-    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-    return created >= start;
-  }
-
-  const days = filter === "7d" ? 7 : 30;
-  return created >= now.getTime() - days * 24 * 60 * 60 * 1000;
-}
-
-function getSearchText(order: OrderRecord): string {
-  return [
-    order.id,
-    order.order_number,
-    order.customer_name,
-    order.customer_phone,
-    order.customer_address,
-    getDeliveryLabel(order),
-    formatStatus(order.order_status),
-  ]
-    .filter(Boolean)
-    .join(" ")
-    .toLowerCase();
 }
 
 function Badge({ children, tone = "neutral" }: { children: ReactNode; tone?: BadgeTone }) {
@@ -408,63 +357,36 @@ export function RealOrdersPage() {
   const [zoneFilter, setZoneFilter] = useState("all");
   const [updatingOrderIds, setUpdatingOrderIds] = useState<string[]>([]);
   const [actionMessage, setActionMessage] = useState("");
+  const [page,setPage]=useState(1);
+  const [pagination,setPagination]=useState<ApiResponse['pagination']>();
+  const [overview,setOverview]=useState<ApiResponse['summary']>();
+  const requestId=useRef(0);
 
-  const loadOrders = useCallback(async () => {
+  const loadOrders=useCallback(async(signal?:AbortSignal)=>{
+    const current=++requestId.current;
+    setLoading(true);setLoadError(false);
+    try{
+      const params=new URLSearchParams({page:String(page),page_size:"50",status:statusFilter,date:dateFilter,zone:zoneFilter});
+      const response=await fetch(`${MANAGE_ORDERS_ENDPOINT}?${params.toString()}`,{headers:adminAuthHeaders({"X-Order-Search":encodeURIComponent(searchTerm.trim())}),cache:"no-store",signal});
+      const payload=(await response.json()) as ApiResponse;
+      if(!response.ok||payload.success===false||!payload.pagination||!payload.summary)throw new Error(payload.message||"Paginated orders endpoint unavailable.");
+      if(current!==requestId.current||signal?.aborted)return;
+      setOrders(extractOrders(payload));setPagination(payload.pagination);setOverview(payload.summary);
+      if(payload.pagination.page!==page)setPage(payload.pagination.page);
+    }catch(error){
+      if(current!==requestId.current||signal?.aborted)return;
+      setLoadError(true);setOrders([]);setPagination(undefined);
+    }finally{if(current===requestId.current&&!signal?.aborted)setLoading(false);}
+  },[page,searchTerm,statusFilter,dateFilter,zoneFilter]);
+  useEffect(()=>{
+    const controller=new AbortController();
     setLoading(true);
-    setLoadError(false);
-    setActionMessage("");
-
-    try {
-      const response = await fetch(MANAGE_ORDERS_ENDPOINT, {
-        headers: adminAuthHeaders(),
-      });
-
-      const payload = (await response.json()) as ApiResponse;
-
-      if (!response.ok || payload.success === false) {
-        throw new Error(payload.message || payload.error || "Orders could not be loaded.");
-      }
-
-      setOrders(extractOrders(payload));
-    } catch (error) {
-      console.error("Failed to load orders", error);
-      setLoadError(true);
-      setOrders([]);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    const loadTimer = window.setTimeout(() => {
-      void loadOrders();
-    }, 0);
-
-    return () => window.clearTimeout(loadTimer);
-  }, [loadOrders]);
-
-  const filteredOrders = useMemo(() => {
-    const query = searchTerm.trim().toLowerCase();
-
-    return orders.filter((order) => {
-      const matchesSearch = !query || getSearchText(order).includes(query);
-      const matchesStatus = statusFilter === "all" || order.order_status === statusFilter;
-      const matchesDate = matchesDateFilter(order, dateFilter);
-      const matchesZone = zoneFilter === "all" || getZoneValue(order) === zoneFilter;
-      return matchesSearch && matchesStatus && matchesDate && matchesZone;
-    });
-  }, [dateFilter, orders, searchTerm, statusFilter, zoneFilter]);
-
-  const stats = useMemo(
-    () => ({
-      all: orders.length,
-      delivered: orders.filter((order) => order.order_status === "delivered").length,
-      inProgress: orders.filter((order) => ["confirmed", "processing", "packed", "shipped"].includes(order.order_status)).length,
-      newOrders: orders.filter((order) => ["pending", "pending_sourcing"].includes(order.order_status)).length,
-    }),
-    [orders],
-  );
-
+    const timer=window.setTimeout(()=>void loadOrders(controller.signal),200);
+    return ()=>{window.clearTimeout(timer);controller.abort();requestId.current++;};
+  },[loadOrders]);
+  const filteredOrders=orders; // Entire query was filtered before LIMIT by the server.
+  const stats={all:overview?.all_orders??0,delivered:overview?.delivered??0,inProgress:overview?.in_progress??0,newOrders:overview?.new_orders??0};
+  function changeFilter(setter:(value:string)=>void,value:string){setPage(1);setter(value);}
   async function handleStatusChange(orderId: string, nextStatus: string) {
     setUpdatingOrderIds((current) => [...current, orderId]);
     setActionMessage("");
@@ -495,7 +417,7 @@ export function RealOrdersPage() {
     }
   }
 
-  const emptyMessage = orders.length === 0 ? "No orders found." : "No orders match these filters.";
+  const emptyMessage = overview?.all_orders===0 ? "No orders found." : "No orders match these filters.";
 
   return (
     <AdminShell>
@@ -518,10 +440,10 @@ export function RealOrdersPage() {
         </div>
 
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          <StatCard active={statusFilter === "all"} label="All Orders" value={stats.all} onClick={() => setStatusFilter("all")} />
-          <StatCard active={statusFilter === "pending"} label="New Orders" value={stats.newOrders} onClick={() => setStatusFilter("pending")} />
-          <StatCard label="In Progress" value={stats.inProgress} onClick={() => setStatusFilter("processing")} />
-          <StatCard active={statusFilter === "delivered"} label="Delivered" value={stats.delivered} onClick={() => setStatusFilter("delivered")} />
+          <StatCard active={statusFilter === "all"} label="All Orders" value={stats.all} onClick={() => changeFilter(setStatusFilter,"all")} />
+          <StatCard active={statusFilter === "new_orders"} label="New Orders" value={stats.newOrders} onClick={() => changeFilter(setStatusFilter,"new_orders")} />
+          <StatCard label="In Progress" value={stats.inProgress} onClick={() => changeFilter(setStatusFilter,"in_progress")} />
+          <StatCard active={statusFilter === "delivered"} label="Delivered" value={stats.delivered} onClick={() => changeFilter(setStatusFilter,"delivered")} />
         </div>
 
         <section className="rounded-2xl border border-slate-200 bg-white shadow-sm">
@@ -532,16 +454,16 @@ export function RealOrdersPage() {
                 <input
                   type="search"
                   value={searchTerm}
-                  onChange={(event) => setSearchTerm(event.target.value)}
+                  maxLength={120} onChange={(event) => changeFilter(setSearchTerm,event.target.value)}
                   placeholder="Search by order, customer or phone"
                   className="min-h-11 rounded-full border border-slate-200 px-4 text-sm font-medium normal-case tracking-normal text-slate-800 shadow-sm transition placeholder:text-slate-400 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-100"
                 />
               </label>
 
               <div className="grid gap-3 sm:grid-cols-3">
-                <SelectPill label="Status" value={statusFilter} onChange={setStatusFilter} options={STATUS_FILTERS} />
-                <SelectPill label="Date" value={dateFilter} onChange={setDateFilter} options={DATE_FILTERS} />
-                <SelectPill label="Delivery Zone" value={zoneFilter} onChange={setZoneFilter} options={ZONE_FILTERS} />
+                <SelectPill label="Status" value={statusFilter} onChange={(value)=>changeFilter(setStatusFilter,value)} options={STATUS_FILTERS} />
+                <SelectPill label="Date" value={dateFilter} onChange={(value)=>changeFilter(setDateFilter,value)} options={DATE_FILTERS} />
+                <SelectPill label="Delivery Zone" value={zoneFilter} onChange={(value)=>changeFilter(setZoneFilter,value)} options={ZONE_FILTERS} />
               </div>
             </div>
 
@@ -550,6 +472,7 @@ export function RealOrdersPage() {
             ) : null}
           </div>
 
+          {!loading&&!loadError&&pagination&&<div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3 text-sm"><span>{pagination.total===0?"0 matching orders":`Showing ${(pagination.page-1)*pagination.page_size+1}–${Math.min(pagination.page*pagination.page_size,pagination.total)} of ${pagination.total} matching orders`} · Page {pagination.page} of {pagination.total_pages}</span><div className="flex gap-2"><button type="button" disabled={!pagination.has_previous} onClick={()=>setPage(p=>Math.max(1,p-1))} className="rounded-lg border px-3 py-1 disabled:opacity-40">Previous</button><button type="button" disabled={!pagination.has_next} onClick={()=>setPage(p=>p+1)} className="rounded-lg border px-3 py-1 disabled:opacity-40">Next</button></div></div>}
           {loading ? (
             <div className="p-10 text-center text-sm font-semibold text-slate-500">Loading orders...</div>
           ) : loadError ? (
@@ -614,7 +537,7 @@ export function RealOrdersPage() {
                         </td>
                         <td className="px-4 py-4">
                           <Link
-                            href={`/orders/${order.id}`}
+                            href={`/orders/details?id=${encodeURIComponent(order.id)}`}
                             className="inline-flex rounded-full bg-slate-950 px-3 py-2 text-xs font-semibold text-white transition hover:bg-teal-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-500"
                           >
                             View Order
@@ -660,7 +583,7 @@ export function RealOrdersPage() {
                         onUpdate={(orderId, nextStatus) => void handleStatusChange(orderId, nextStatus)}
                       />
                       <Link
-                        href={`/orders/${order.id}`}
+                        href={`/orders/details?id=${encodeURIComponent(order.id)}`}
                         className="inline-flex rounded-full bg-slate-950 px-3 py-2 text-xs font-semibold text-white transition hover:bg-teal-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-500"
                       >
                         View Order
