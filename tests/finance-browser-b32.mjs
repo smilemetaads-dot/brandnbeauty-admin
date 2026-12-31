@@ -1,0 +1,58 @@
+import assert from 'node:assert/strict';
+import {createRequire} from 'node:module';
+import {pathToFileURL} from 'node:url';
+import {resolve} from 'node:path';
+const require=createRequire(process.env.BNB_TEST_PLAYWRIGHT_PATH||'/opt/codex/runtimes/codex-primary-runtime/dependencies/node/package.json');
+const {chromium}=require('playwright');
+const portable=(await import(pathToFileURL(resolve(process.env.BNB_TEST_CHROMIUM_ROOT||'../../bnb-rbac31/browser-tools/node_modules/@sparticuz/chromium','build/index.js')).href)).default;
+const ui='http://127.0.0.1:'+ (process.env.BNB_TEST_UI_PORT||'18442'),api='http://127.0.0.1:18431';
+const browser=await chromium.launch({headless:true,executablePath:await portable.executablePath(),args:portable.args});
+const money=n=>new Intl.NumberFormat("en-BD",{style:"currency",currency:"BDT",minimumFractionDigits:2,maximumFractionDigits:2}).format(n);
+let n=0;const check=(ok,label)=>{assert.ok(ok,label);console.log('PASS '+label);n++};
+const row=(id,amount,verified,status,posted=false)=>({id:String(id),order_id:String(id),customer_name:'Synthetic '+id,customer_phone:'00000000000',total_amount:amount,order_status:'delivered',order_created_at:'2026-12-31',provider:'Fixture Courier',tracking_code:'SYN-'+id,consignment_id:null,courier_shipment_id:String(id),delivery_fee:0,expected_amount:amount,collected_amount:amount,courier_deduction_amount:0,other_deduction_amount:0,deduction_total:0,net_expected_amount:amount,settled_amount:amount,verified_settled_amount:verified,settlement_evidence_complete:status==='settled',outstanding_amount:verified?0:amount,difference:0,status,settlement_reference:status==='settled'?'SYN-REF-'+id:null,settlement_date:status==='settled'?'2026-12-31':null,finance_transaction_id:posted?'TX-SYN':null,cash_posted:posted,settlement_account_name:posted?'Fixture ledger':null,legacy_unposted_settlement:!posted,note:'Synthetic',settled_at:null,created_at:null,updated_at:null});
+const reconciliation={success:true,module:'fixture',generated_at:'2026-12-31',period:{key:'30D',from:'2026-12-01',to:'2026-12-31'},summary:{records:3,expected:900,collected:900,deductions:0,net_expected:900,settled:500,recorded_settled:900,unverified_settled:400,outstanding:400,issues:2,unposted_settlements:2},records:[row(1,300,0,'mismatch'),row(2,500,500,'settled'),row(3,100,0,'mismatch',true)]};
+const ledger={success:true,summary:{settled_cod:500,recorded_cod:900,unverified_cod:400,unposted_cod:500,reconciled_cash:200,total_inflow:200,total_outflow:0},accounts:[{id:1,account_name:'Fixture ledger',account_type:'cash',inflow:200,outflow:0,balance:200,status:'active'}],transactions:[],unposted_settlements:[{id:2,order_number:'SYN-2',settled_amount:500,settlement_reference:'SYN-REF-2',settlement_date:'2026-12-31'}]};
+const proof={complete_orders:1,incomplete_orders:1,complete:false,expense_source_ready:true,ad_spend_source_ready:false};
+const control={success:true,period:{from:'2026-12-01',to:'2026-12-31'},summary:{settled_cod:500,recorded_settled_cod:900,unverified_settled_cod:400,outstanding_cod:400,payable_obligations:0,delivered_revenue:1000,direct_costs:null,confirmed_direct_costs:100,partial_recorded_direct_costs:50,catalog_product_cost_estimate:70,operating_expenses:null,operating_profit:null,operational_cash_proxy:null,cost_evidence:proof,delivered_orders:2},alerts:[],obligations:[],accounts:[{id:1,account_name:'Fixture ledger',balance:200}]};
+const pnl={success:true,period:{from:'2026-12-01',to:'2026-12-31'},summary:{delivered_revenue:1000,cogs:null,gross_profit:null,other_direct_costs:null,contribution_profit:null,operating_expenses:null,advertising_spend:null,operating_profit:null,operating_margin:null,cost_evidence:proof,delivered_orders:2,returned_orders:1,recorded_bdt_ad_spend:20},expense_categories:{},expenses:[]};
+async function context({allowed=true,legacy=false}={}){
+ const ctx=await browser.newContext();
+ await ctx.addCookies([{name:'brandnbeauty_admin_token',value:'fixture-token',url:ui}]);
+ await ctx.addInitScript(()=>localStorage.setItem('brandnbeauty_admin_token','fixture-token'));
+ await ctx.route('**/*',async r=>{const url=r.request().url();if(url.startsWith(ui+'/')||url.startsWith('data:'))return r.continue();if(!url.startsWith(api+'/php/'))return r.abort();const name=new URL(url).pathname.split('/').pop();let payload;
+ if(name==='get_admin_permissions.php')payload={success:true,schema_ready:true,access:{schema_ready:true,is_super_admin:allowed,permission_keys:allowed?['finance.view','finance.reconcile']:[],role_keys:allowed?['super-admin']:[],enforcement_source:'fixture',assignment_enforced:true,subject:{id:'1',email:'fixture@invalid',name:'Fixture',session_role:'admin'}}};
+ else if(name==='manage_finance_reconciliation.php')payload=reconciliation;
+ else if(name==='manage_cash_ledger.php')payload=legacy?{...ledger,summary:{reconciled_cash:200,total_inflow:200,total_outflow:0,unposted_cod:500}}:ledger;
+ else if(name==='get_finance_control.php')payload=control;
+ else if(name==='manage_profit_loss.php')payload=pnl;
+ else payload={success:true};
+ assert.notEqual(r.request().method(),'POST','browser fixture must not perform mutations');
+ return r.fulfill({status:200,contentType:'application/json',headers:{'access-control-allow-origin':ui,'access-control-allow-headers':'Authorization, X-Admin-Token, Content-Type','access-control-allow-methods':'GET, OPTIONS'},body:JSON.stringify(payload)});
+ });
+ return ctx;
+}
+try{
+ let ctx=await context(),page=await ctx.newPage();
+ await page.goto(ui+'/finance/reconciliation'); await page.locator('main').getByText('Finance Reconciliation',{exact:true}).waitFor();
+ await page.getByText('Verified Settled COD',{exact:true}).waitFor();
+ check((await page.locator('main').innerText()).includes(money(900))&&(await page.locator('main').innerText()).includes(money(500))&&(await page.locator('main').innerText()).includes(money(400)),'recorded, verified and unverified totals separately shown');
+ check((await page.getByText('Unverified recorded money — no posting',{exact:true}).count())===2,'mismatch and linked mismatch explicitly warn');
+ check((await page.getByRole('link',{name:'Review verified settlement in Cash & Bank Ledger'}).count())===0,'mismatch selected has no posting link');
+ await page.getByRole('row').filter({hasText:'BNB-000002'}).click();
+ await page.getByRole('link',{name:'Review verified settlement in Cash & Bank Ledger'}).waitFor();
+ check(true,'verified unposted row has ledger review link');await ctx.close();
+ ctx=await context();page=await ctx.newPage();await page.goto(ui+'/finance/cash-ledger');await page.getByText('Verified unposted COD',{exact:true}).waitFor();
+ await page.getByRole('option',{name:/SYN-2/}).waitFor({state:'attached'});
+ check((await page.getByRole('option',{name:/SYN-1/}).count())===0,'only verified eligible settlement appears in post picker');
+ check((await page.locator('main').innerText()).includes(money(200))&&(await page.locator('main').innerText()).includes(money(400)),'recorded ledger balance separate from unsupported settlement');await ctx.close();
+ ctx=await context({legacy:true});page=await ctx.newPage();await page.goto(ui+'/finance/cash-ledger');await page.getByText('Settlement evidence contract is unavailable or inconsistent; posting is disabled.').waitFor();
+ check(await page.getByRole('button',{name:'Post Settlement',exact:true}).isDisabled(),'unsupported legacy payload disables posting');
+ check((await page.getByRole('option',{name:/SYN-2/}).count())===0,'legacy payload cannot include posting choice');await ctx.close();
+ ctx=await context();page=await ctx.newPage();await page.goto(ui+'/finance');await page.getByText('Operating profit (actual cost evidence)',{exact:true}).waitFor();
+ check((await page.locator('main').innerText()).includes('Awaiting evidence')&&(await page.locator('main').innerText()).includes('Recorded cash and bank ledger balances'),'finance control withholds profit and shows separate ledger evidence');await ctx.close();
+ ctx=await context();page=await ctx.newPage();await page.goto(ui+'/finance/profit-loss');await page.getByText(/Actual operating profit unavailable/).waitFor();
+ check((await page.locator('main').innerText()).includes('Awaiting evidence'),'P&L actual profit unavailable not fabricated zero');await ctx.close();
+ ctx=await context({allowed:false});page=await ctx.newPage();await page.goto(ui+'/finance');await page.getByText('403 · Access denied',{exact:true}).waitFor();
+ check((await page.locator('main').innerText()).includes('finance.view'),'denied role cannot see finance UI');await ctx.close();
+ console.log('ALL '+n+' SYNTHETIC FINANCE BROWSER CHECKS PASSED');
+}finally{await browser.close();}

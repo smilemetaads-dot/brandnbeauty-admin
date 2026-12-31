@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from "react";
 
+import {financeMoney as money,verifiedCod,canPostCod} from "./finance-evidence";
 import { AdminShell } from "@/components/admin/AdminShell";
 import {
   fetchFinanceReconciliation,
@@ -19,13 +20,6 @@ import {
   type FinanceReconciliationRecord,
   type FinanceReconciliationStatus,
 } from "@/features/finance/finance-reconciliation-client";
-
-const money = (value: number) =>
-  new Intl.NumberFormat("en-BD", {
-    currency: "BDT",
-    maximumFractionDigits: 0,
-    style: "currency",
-  }).format(Number(value || 0));
 
 const inputClass =
   "mt-2 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm outline-none focus:border-[#5E7F85] disabled:bg-slate-100 disabled:text-slate-400";
@@ -61,7 +55,7 @@ function statusTone(status: FinanceReconciliationStatus) {
 }
 
 function dateText(value: string | null) {
-  if (!value) return "â€”";
+  if (!value) return "—";
   const parsed = new Date(value);
   return Number.isNaN(parsed.getTime())
     ? value
@@ -176,12 +170,13 @@ export function LiveFinanceReconciliationPage() {
   const orderStatus = selected?.order_status.toLowerCase() ?? "";
   const isReturned = ["returned", "return", "refunded"].includes(orderStatus);
   const canSettle = orderStatus === "delivered" && !selected?.cash_posted;
-  const editorLocked = Boolean(selected?.cash_posted);
+  const editorLocked = Boolean(selected?.cash_posted || (orderStatus!=="delivered" && ((selected?.settled_amount??0)>0||(selected?.collected_amount??0)>0)));
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
 
-    if (!selected) return;
+    if (!selected || editorLocked) return;
+    if(orderStatus!=="delivered"&&(collected>0||settled>0)){setError("Only delivered orders can record new collected or settled COD.");return;}
 
     if (!confirmed) {
       setError("Confirm that the settlement evidence was checked by a human.");
@@ -242,7 +237,7 @@ export function LiveFinanceReconciliationPage() {
         <section className="flex flex-col gap-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm xl:flex-row xl:items-end xl:justify-between">
           <div>
             <p className="text-[10px] font-bold uppercase tracking-[.16em] text-[#5E7F85]">
-              Finance Â· settlement evidence
+              Finance · settlement evidence
             </p>
             <h1 className="mt-2 text-2xl font-bold tracking-tight text-slate-950">
               Finance Reconciliation
@@ -275,7 +270,7 @@ export function LiveFinanceReconciliationPage() {
               onClick={() => void load()}
               type="button"
             >
-              {loading ? "Refreshingâ€¦" : "Refresh"}
+              {loading ? "Refreshing…" : "Refresh"}
             </button>
           </div>
         </section>
@@ -296,25 +291,29 @@ export function LiveFinanceReconciliationPage() {
           <Stat
             helper={`${summary?.records ?? 0} COD records`}
             label="Expected COD"
-            value={money(summary?.expected ?? 0)}
+            value={money(summary?.expected)}
           />
           <Stat
-            helper={`Deductions ${money(summary?.deductions ?? 0)}`}
+            helper={`Deductions ${money(summary?.deductions)}`}
             label="Net Expected"
-            value={money(summary?.net_expected ?? 0)}
+            value={money(summary?.net_expected)}
           />
           <Stat
-            helper={`${summary?.unposted_settlements ?? 0} awaiting ledger posting`}
-            label="Settled"
-            value={money(summary?.settled ?? 0)}
+            helper="Verified delivered-order settlement; not the cash ledger balance"
+            label="Verified Settled COD"
+            value={money(summary?.recorded_settled==null?null:summary.settled)}
           />
           <Stat
             helper={`${summary?.issues ?? 0} mismatch / returned issues`}
             label="Outstanding"
-            value={money(summary?.outstanding ?? 0)}
+            value={money(summary?.outstanding)}
           />
+          <Stat helper="Includes historical or mismatched entries" label="Recorded Settled COD" value={money(summary?.recorded_settled)}/>
+          <Stat helper="Not eligible for cash posting; review proof" label="Unverified Recorded COD" value={money(summary?.unverified_settled)}/>
+          <Stat helper="Recorded without a ledger link, including unsupported rows" label="Unlinked records" value={summary?.unposted_settlements??"—"}/>
+          <Stat helper="Separate posted ledger and account balances" label="Cash evidence" value={<Link href="/finance/cash-ledger" className="text-sm text-[#5E7F85]">Open cash ledger</Link>}/>
         </section>
-
+        <p className="text-xs text-amber-800">Totals cover the returned reconciliation records for the selected period (server limit 1,000), not a guaranteed complete account-wide total. Legacy recorded settlement without verified proof is not cash.</p>
         <section className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_410px]">
           <article className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
             <div className="grid gap-3 border-b border-slate-100 p-4 lg:grid-cols-[1fr_180px]">
@@ -346,7 +345,7 @@ export function LiveFinanceReconciliationPage() {
 
             {loading ? (
               <div className="p-10 text-center text-sm font-semibold text-slate-500">
-                Loading reconciliation evidenceâ€¦
+                Loading reconciliation evidence…
               </div>
             ) : rows.length ? (
               <div className="overflow-x-auto">
@@ -360,7 +359,8 @@ export function LiveFinanceReconciliationPage() {
                         "Expected",
                         "Collected",
                         "Deductions",
-                        "Settled",
+                        "Recorded settlement",
+                        "Verified settlement",
                         "Difference",
                         "Status",
                       ].map((heading) => (
@@ -420,11 +420,12 @@ export function LiveFinanceReconciliationPage() {
                         <td className="px-4 py-3 font-semibold">
                           {money(row.settled_amount)}
                         </td>
+                        <td className="px-4 py-3 font-semibold">{money(row.verified_settled_amount)}</td>
                         <td
                           className={`px-4 py-3 font-bold ${
-                            Math.abs(row.difference) > 0.01
+                            Math.round(Math.abs(row.difference)*100)>0
                               ? "text-rose-700"
-                              : "text-emerald-700"
+                              : verifiedCod(row)?"text-emerald-700":"text-slate-500"
                           }`}
                         >
                           {money(row.difference)}
@@ -435,11 +436,12 @@ export function LiveFinanceReconciliationPage() {
                               row.status,
                             )}`}
                           >
-                            {row.status}
+                            {row.status==="settled"?(verifiedCod(row)?"Verified settled":"Review evidence"):row.status}
                           </span>
+                          {row.settled_amount>0&&!verifiedCod(row)?<div className="mt-1 text-xs font-semibold text-rose-700">Unverified recorded money — no posting</div>:null}
                           {row.cash_posted ? (
                             <div className="mt-1 text-[10px] font-semibold text-emerald-700">
-                              Posted to ledger
+                              Ledger transaction linked
                             </div>
                           ) : null}
                         </td>
@@ -470,18 +472,20 @@ export function LiveFinanceReconciliationPage() {
                     BNB-{selected.order_id.padStart(6, "0")}
                   </h2>
                   <p className="mt-1 text-xs text-slate-500">
-                    {selected.provider} Â· Order {selected.order_status}
+                    {selected.provider} · Order {selected.order_status}
                   </p>
                 </div>
 
                 {selected.cash_posted ? (
                   <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs font-semibold leading-5 text-emerald-800">
-                    This settlement is already posted to{" "}
+                    A ledger transaction is already linked to{" "}
                     {selected.settlement_account_name ?? "Cash & Bank Ledger"}.
-                    Reconciliation evidence is locked here.
+                    Reconciliation evidence is locked here; inspect the ledger separately.
                   </div>
                 ) : null}
 
+                {selected.settled_amount>0&&!verifiedCod(selected)?<div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800 font-semibold">Recorded {money(selected.settled_amount)}; verified {money(selected.verified_settled_amount)}. Required settlement or delivered-order proof is missing/mismatched. Do not post this entry.</div>:null}
+                {editorLocked&&!selected.cash_posted?<p className="text-xs text-amber-700">Historical money exists on a non-delivered order. Review evidence without overwriting it.</p>:null}
                 {isReturned ? (
                   <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs font-semibold leading-5 text-amber-800">
                     Returned orders cannot receive new settlement money.
@@ -493,7 +497,7 @@ export function LiveFinanceReconciliationPage() {
                   Collected COD
                   <input
                     className={inputClass}
-                    disabled={editorLocked}
+                    disabled={editorLocked||orderStatus!=="delivered"}
                     min="0"
                     onChange={(event) =>
                       setCollected(Number(event.target.value || 0))
@@ -544,7 +548,7 @@ export function LiveFinanceReconciliationPage() {
                     <span className="text-slate-500">Projected difference</span>
                     <b
                       className={
-                        Math.abs(projectedDifference) > 0.01
+                        Math.round(Math.abs(projectedDifference)*100)>0
                           ? "text-rose-700"
                           : "text-emerald-700"
                       }
@@ -555,10 +559,10 @@ export function LiveFinanceReconciliationPage() {
                 </div>
 
                 <label className="block text-xs font-semibold text-slate-700">
-                  Settled amount
+                  Recorded settlement amount
                   <input
                     className={inputClass}
-                    disabled={editorLocked || (!canSettle && settled <= 0)}
+                    disabled={editorLocked || !canSettle}
                     min="0"
                     onChange={(event) =>
                       setSettled(Number(event.target.value || 0))
@@ -629,15 +633,15 @@ export function LiveFinanceReconciliationPage() {
                   disabled={editorLocked || saving || !confirmed}
                   type="submit"
                 >
-                  {saving ? "Savingâ€¦" : "Save Reconciliation Evidence"}
+                  {saving ? "Saving…" : "Save Reconciliation Evidence"}
                 </button>
 
-                {selected.legacy_unposted_settlement ? (
+                {canPostCod(selected) ? (
                   <Link
                     className="block w-full rounded-xl border border-slate-200 px-4 py-3 text-center text-xs font-bold text-slate-700"
                     href="/finance/cash-ledger"
                   >
-                    Open Cash & Bank Ledger
+                    Review verified settlement in Cash & Bank Ledger
                   </Link>
                 ) : null}
               </form>

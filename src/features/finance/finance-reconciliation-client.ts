@@ -1,4 +1,5 @@
 import { adminAuthHeaders } from "@/lib/admin-auth";
+import { evidenceAmount } from "./finance-evidence";
 import { bnbApiUrl } from "@/lib/bnb-api";
 
 export type FinanceReconciliationStatus =
@@ -17,6 +18,8 @@ export type FinanceReconciliationSummary = {
   deductions: number;
   net_expected: number;
   settled: number;
+  recorded_settled: number|null;
+  unverified_settled: number|null;
   outstanding: number;
   issues: number;
   unposted_settlements: number;
@@ -42,6 +45,8 @@ export type FinanceReconciliationRecord = {
   deduction_total: number;
   net_expected_amount: number;
   settled_amount: number;
+  verified_settled_amount:number|null;
+  settlement_evidence_complete:boolean;
   outstanding_amount: number;
   difference: number;
   status: FinanceReconciliationStatus;
@@ -101,15 +106,17 @@ function normalizeRecord(
     deduction_total: number(row.deduction_total),
     net_expected_amount: number(row.net_expected_amount),
     settled_amount: number(row.settled_amount),
+    verified_settled_amount:evidenceAmount(row.verified_settled_amount),
+    settlement_evidence_complete:row.settlement_evidence_complete===true,
     outstanding_amount: number(row.outstanding_amount),
     difference: number(row.difference),
     status: (row.status ?? "pending") as FinanceReconciliationStatus,
     settlement_reference: row.settlement_reference ?? null,
     settlement_date: row.settlement_date ?? null,
     finance_transaction_id: row.finance_transaction_id ?? null,
-    cash_posted: Boolean(row.cash_posted),
+    cash_posted: row.cash_posted===true,
     settlement_account_name: row.settlement_account_name ?? null,
-    legacy_unposted_settlement: Boolean(row.legacy_unposted_settlement),
+    legacy_unposted_settlement: row.legacy_unposted_settlement===true,
     note: row.note ?? null,
     settled_at: row.settled_at ?? null,
     created_at: row.created_at ?? null,
@@ -120,6 +127,7 @@ function normalizeRecord(
 function normalizeData(payload: FinanceReconciliationData) {
   return {
     ...payload,
+    summary:{...payload.summary,recorded_settled:evidenceAmount(payload.summary?.recorded_settled),unverified_settled:evidenceAmount(payload.summary?.unverified_settled)},
     records: Array.isArray(payload.records)
       ? payload.records.map((row) => normalizeRecord(row))
       : [],
