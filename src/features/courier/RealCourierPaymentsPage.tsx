@@ -1,16 +1,16 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 
 import { ShipmentRegister } from "./ShipmentRegister";
 import { AdminShell } from "@/components/admin/AdminShell";
 import {
   bookCourier,
-  fetchLogisticsOrders,
+  fetchLogisticsPage,
+  type LogisticsPageData,
   syncCourierStatus,
   type LogisticsOrderRecord,
-  updateOrderStatus,
 } from "@/features/logistics/logistics-client";
 
 type CourierPaymentOrderRecord = LogisticsOrderRecord;
@@ -123,8 +123,6 @@ function getTrackingText(order: CourierPaymentOrderRecord) {
 function CourierCard({
   onBookCourier,
   onSyncCourier,
-  isUpdating,
-  onMarkShipped,
   order,
 }: {
   isUpdating?: boolean;
@@ -152,7 +150,7 @@ function CourierCard({
       <div className="mt-4 grid gap-3 rounded-2xl bg-white p-4">
         <DetailRow label="Delivery Area" value={formatLocation(order)} />
         <DetailRow label="Total" value={formatMoney(order.total)} />
-        <DetailRow label="Payment" value="Cash on Delivery" />
+        <DetailRow label="Payment" value={order.payment_method||"Not recorded"} />
         <DetailRow label="Items" value={getItemCount(order)} />
       </div>
 
@@ -184,16 +182,7 @@ function CourierCard({
             {tracking ? "Edit Booking" : "Book Courier"}
           </button>
         ) : null}
-        {isPacked && onMarkShipped ? (
-          <button
-            className="rounded-2xl bg-[#5E7F85] px-5 py-3 text-sm font-semibold text-white transition hover:bg-slate-950 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5E7F85] disabled:cursor-not-allowed disabled:bg-slate-300"
-            disabled={isUpdating}
-            onClick={() => onMarkShipped(order.id)}
-            type="button"
-          >
-            {isUpdating ? "Updating..." : "Mark Shipped"}
-          </button>
-        ) : null}
+        {isPacked?<Link className="rounded-2xl border px-4 py-3 text-sm font-semibold" href="/dispatch-control">Open Dispatch Control</Link>:null}
         {order.order_status === "shipped" && onSyncCourier ? (
           <button className="rounded-2xl bg-[#5E7F85] px-5 py-3 text-sm font-semibold text-white transition hover:bg-slate-950" onClick={() => onSyncCourier(order)} type="button">
             Update Delivery
@@ -209,11 +198,12 @@ export function RealCourierPaymentsPage({ orders: initialOrders = [] }: RealCour
   const [isLoading, setIsLoading] = useState(!initialOrders.length);
   const [hasLoadError, setHasLoadError] = useState(false);
   const [statusMessage, setStatusMessage] = useState("");
-  const [updatingOrderIds, setUpdatingOrderIds] = useState<string[]>([]);
   const [bookingOrder, setBookingOrder] = useState<CourierPaymentOrderRecord | null>(null);
   const [isBooking, setIsBooking] = useState(false);
   const [syncOrder, setSyncOrder] = useState<CourierPaymentOrderRecord | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [view,setView]=useState('packed'),[page,setPage]=useState(1),[search,setSearch]=useState('');
+  const [meta,setMeta]=useState<LogisticsPageData|null>(null); const seq=useRef(0);
 
   const activeDispatchOrders = useMemo(
     () => orders.filter((order) => order.order_status === "packed"),
@@ -224,21 +214,23 @@ export function RealCourierPaymentsPage({ orders: initialOrders = [] }: RealCour
     [orders],
   );
   const recentDeliveredOrders = useMemo(
-    () => orders.filter((order) => order.order_status === "delivered").slice(0, 6),
+    () => orders.filter((order) => order.order_status === "delivered"||order.order_status==="returned"),
     [orders],
   );
-  const activeItemCount = activeDispatchOrders.reduce((sum, order) => sum + getItemCount(order), 0);
+  const activeItemCount = meta?.summary.packed_units;
 
   const loadOrders = useCallback(async (signal?: AbortSignal) => {
+    const current=++seq.current;
     try {
       setIsLoading(true);
       setHasLoadError(false);
-      const nextOrders = await fetchLogisticsOrders(signal);
-      setOrders(nextOrders);
+      const next=await fetchLogisticsPage({page,status:view,search},signal);
+      if(signal?.aborted||current!==seq.current)return;
+      setMeta(next);setOrders(next.orders);
     } catch (error) {
-      if (!signal?.aborted) {
+      if (!signal?.aborted&&current===seq.current) {
         console.error("Courier queue could not be loaded.", error);
-        setOrders([]);
+        setOrders([]);setMeta(null);
         setHasLoadError(true);
       }
     } finally {
@@ -246,7 +238,7 @@ export function RealCourierPaymentsPage({ orders: initialOrders = [] }: RealCour
         setIsLoading(false);
       }
     }
-  }, []);
+  }, [page,view,search]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -260,19 +252,9 @@ export function RealCourierPaymentsPage({ orders: initialOrders = [] }: RealCour
     };
   }, [loadOrders]);
 
-  async function handleMarkShipped(orderId: string) {
-    setUpdatingOrderIds((current) => Array.from(new Set([...current, orderId])));
-    setStatusMessage("");
-
-    try {
-      const result = await updateOrderStatus(orderId, "shipped");
-      setStatusMessage(result.message ?? "Order marked shipped.");
-      await loadOrders();
-    } catch (error) {
-      setStatusMessage(error instanceof Error ? error.message : "Order status update failed.");
-    } finally {
-      setUpdatingOrderIds((current) => current.filter((id) => id !== orderId));
-    }
+  function change(nextPage:number,nextView:string,nextSearch:string){
+    if(page===nextPage&&view===nextView&&search===nextSearch)return;
+    ++seq.current;setPage(nextPage);setView(nextView);setSearch(nextSearch);setOrders([]);setIsLoading(true);
   }
 
   async function handleCourierBooking(event: FormEvent<HTMLFormElement>) {
@@ -401,12 +383,18 @@ export function RealCourierPaymentsPage({ orders: initialOrders = [] }: RealCour
         ) : null}
 
         <section className="grid gap-4 md:grid-cols-3">
-          <StatCard helper="Packed orders" label="Waiting Handoff" value={activeDispatchOrders.length} />
-          <StatCard helper="Across active queue" label="Items to Dispatch" value={activeItemCount} />
-          <StatCard helper="Read-only tracking" label="Shipped Orders" value={shippedOrders.length} />
+          <StatCard helper="Packed orders" label="Waiting Handoff" value={meta?.summary.packed??'—'} />
+          <StatCard helper="Across active queue" label="Items to Dispatch" value={activeItemCount??'—'} />
+          <StatCard helper="Read-only tracking" label="Shipped Orders" value={meta?.summary.shipped??'—'} />
         </section>
 
-        <section className="rounded-[1.5rem] border border-slate-200 bg-white shadow-sm">
+        <section className="rounded-xl border bg-white p-4 space-y-3 text-sm">
+          <div className="flex gap-3 flex-wrap">{['packed','shipped','delivered','returned'].map(v=><button key={v} aria-pressed={v===view} disabled={isBooking||isSyncing||Boolean(bookingOrder)||Boolean(syncOrder)} onClick={()=>change(1,v,search)} className={v===view?'font-bold underline':''}>{v} ({meta?.summary[v as 'packed'|'shipped'|'delivered'|'returned']??'—'})</button>)}</div>
+          <input placeholder="Search order ID / customer / courier / tracking" aria-label="Search courier orders" value={search} disabled={isBooking||isSyncing||Boolean(bookingOrder)||Boolean(syncOrder)} onChange={e=>change(1,view,e.target.value)} className="rounded-xl border px-3 py-2 w-full"/>
+          <div className="flex gap-4"><button disabled={isLoading||isBooking||isSyncing||Boolean(bookingOrder)||Boolean(syncOrder)||!meta?.pagination.has_previous} onClick={()=>change((meta?.pagination.page??1)-1,view,search)}>Previous</button><span>{isLoading?"Loading…":meta?`${meta.pagination.total} matches · ${meta.pagination.page}/${meta.pagination.total_pages}`:"Unavailable"}</span><button disabled={isLoading||isBooking||isSyncing||Boolean(bookingOrder)||Boolean(syncOrder)||!meta?.pagination.has_next} onClick={()=>change((meta?.pagination.page??1)+1,view,search)}>Next</button></div>
+          {hasLoadError?<p className="text-rose-700">Courier queue unavailable; refresh to retry.</p>:null}
+        </section>
+        {view==="packed"?<section className="rounded-[1.5rem] border border-slate-200 bg-white shadow-sm">
           <div className="border-b border-slate-100 p-5">
             <h2 className="text-xl font-bold tracking-tight text-slate-950">Active Courier Handoff</h2>
             <p className="mt-1 text-sm text-slate-500">Only packed orders appear here for courier handoff.</p>
@@ -429,10 +417,8 @@ export function RealCourierPaymentsPage({ orders: initialOrders = [] }: RealCour
             <div className="grid gap-5 p-5 xl:grid-cols-2 2xl:grid-cols-3">
               {activeDispatchOrders.map((order) => (
                 <CourierCard
-                  isUpdating={updatingOrderIds.includes(order.id)}
                   key={order.id}
                   onBookCourier={setBookingOrder}
-                  onMarkShipped={(orderId) => void handleMarkShipped(orderId)}
                   order={order}
                 />
               ))}
@@ -440,7 +426,7 @@ export function RealCourierPaymentsPage({ orders: initialOrders = [] }: RealCour
           ) : (
             <div className="p-10 text-center text-sm font-semibold text-slate-500">No orders are waiting for courier handoff.</div>
           )}
-        </section>
+        </section>:null}
 
         {shippedOrders.length ? (
           <section className="rounded-[1.5rem] border border-slate-200 bg-white p-5 shadow-sm">
@@ -463,7 +449,7 @@ export function RealCourierPaymentsPage({ orders: initialOrders = [] }: RealCour
           <section className="rounded-[1.5rem] border border-slate-200 bg-white p-5 shadow-sm">
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
               <div>
-                <h2 className="text-xl font-bold tracking-tight text-slate-950">Delivered Recently</h2>
+                <h2 className="text-xl font-bold tracking-tight text-slate-950">Delivered & Returned</h2>
                 <p className="mt-1 text-sm text-slate-500">Completed orders are not part of the active courier workflow.</p>
               </div>
               <Badge tone="good">Delivered</Badge>
@@ -476,12 +462,12 @@ export function RealCourierPaymentsPage({ orders: initialOrders = [] }: RealCour
                       <div className="font-bold text-slate-950">{order.order_number ?? `BNB-${order.id}`}</div>
                       <div className="mt-1 text-sm font-semibold text-slate-700">{order.customer_name}</div>
                     </div>
-                    <Badge tone="good">Delivered</Badge>
+                    <Badge tone={order.order_status==="returned"?"bad":"good"}>{formatStatus(order.order_status)}</Badge>
                   </div>
                   <div className="mt-3 grid gap-2">
-                    <DetailRow label="Payment" value="Cash on Delivery" />
+                    <DetailRow label="Payment" value={order.payment_method||"Not recorded"} />
                     <DetailRow label="Total" value={formatMoney(order.total)} />
-                    <DetailRow label="Delivered At" value={formatDate(order.updated_at)} />
+                    <DetailRow label="Last order update" value={formatDate(order.updated_at)} />
                   </div>
                 </div>
               ))}

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   loadDeliveryMonitoring,
   recordDeliveryStatus,
@@ -57,6 +57,8 @@ export function LiveDeliveryMonitoringWorkspace(){
   const [notice,setNotice]=useState("");
   const [query,setQuery]=useState("");
   const [view,setView]=useState("Active");
+  const [page,setPage]=useState(1);
+  const seq=useRef(0);
   const [active,setActive]=useState<DeliveryShipment|null>(null);
   const [status,setStatus]=useState("in_transit");
   const [reason,setReason]=useState("");
@@ -64,39 +66,31 @@ export function LiveDeliveryMonitoringWorkspace(){
   const [saving,setSaving]=useState(false);
 
   const refresh=useCallback(async(signal?:AbortSignal)=>{
-    setLoading(true);setError("");
+    const current=++seq.current;setLoading(true);setError("");
     try{
-      setData(await loadDeliveryMonitoring(signal));
+      const next=await loadDeliveryMonitoring(signal,{page,view:view.toLowerCase(),search:query});
+      if(signal?.aborted||current!==seq.current)return;
+      if(!next.pagination)throw new Error("Delivery pagination unavailable; update the paired backend.");setData(next);
     }catch(problem){
-      if(!signal?.aborted){
+      if(!signal?.aborted&&current===seq.current){setData(null);
         setError(problem instanceof Error?problem.message:"Delivery Monitoring unavailable.");
       }
     }finally{
-      if(!signal?.aborted)setLoading(false);
+      if(!signal?.aborted&&current===seq.current)setLoading(false);
     }
-  },[]);
+  },[page,view,query]);
 
   useEffect(()=>{
     const controller=new AbortController();
-    const timer=window.setTimeout(()=>void refresh(controller.signal),0);
+    const timer=window.setTimeout(()=>void refresh(controller.signal),200);
     return()=>{window.clearTimeout(timer);controller.abort();}
   },[refresh]);
 
-  const rows=useMemo(()=>{
-    const all=data?.shipments??[];
-    return all.filter(row=>{
-      const haystack=`${row.order_id} ${row.customer_name} ${row.customer_phone} ${row.provider} ${row.tracking_code??""}`.toLowerCase();
-      const matchesQuery=!query||haystack.includes(query.toLowerCase());
-      const matchesView=
-        view==="All" ||
-        (view==="Active"&&row.order_status==="shipped") ||
-        (view==="Exceptions"&&row.exception!==null) ||
-        (view==="Returning"&&row.courier_status==="returning") ||
-        (view==="Delivered"&&row.order_status==="delivered") ||
-        (view==="Returned"&&row.order_status==="returned");
-      return matchesQuery&&matchesView;
-    });
-  },[data,query,view]);
+  const rows=loading?[]:data?.shipments??[];
+  function change(nextPage:number,nextView:string,nextQuery:string){
+    if(nextPage===page&&nextView===view&&nextQuery===query)return;
+    ++seq.current;setPage(nextPage);setView(nextView);setQuery(nextQuery);setLoading(true);
+  }
 
   function openUpdate(row:DeliveryShipment){
     setActive(row);
@@ -142,7 +136,7 @@ export function LiveDeliveryMonitoringWorkspace(){
         <h1 className="mt-2 text-[28px] font-bold tracking-[-.035em] text-[#17231f] sm:text-[32px]">Delivery Monitoring</h1>
         <p className="mt-1.5 max-w-3xl text-[12.5px] leading-5 text-[#66736d]">Canonical courier events, failed-delivery reasons, delayed-parcel exceptions and return-in-transit visibility. Returned parcels stay open until physical Return Receiving is completed.</p>
       </div>
-      <button onClick={()=>void refresh()} className="h-10 rounded-xl border bg-white px-4 text-[9px] font-bold text-[#596962]">{loading?"Refreshing…":"Refresh"}</button>
+      <button disabled={loading||saving} onClick={()=>void refresh()} className="h-10 rounded-xl border bg-white px-4 text-[9px] font-bold text-[#596962]">{loading?"Refreshing…":"Refresh"}</button>
     </section>
 
     {error?<div className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-[10px] font-semibold text-rose-700">{error}</div>:null}
@@ -150,13 +144,13 @@ export function LiveDeliveryMonitoringWorkspace(){
 
     <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-7">
       {[
-        ["Active",data?.summary.active??0],
-        ["In transit",data?.summary.in_transit??0],
-        ["Out for delivery",data?.summary.out_for_delivery??0],
-        ["Exceptions",data?.summary.exceptions??0],
-        ["Returning",data?.summary.returning??0],
-        ["Delivered",data?.summary.delivered??0],
-        ["Return receiving",data?.summary.returned_waiting_receiving??0],
+        ["Active",data?.summary.active??"—"],
+        ["In transit",data?.summary.in_transit??"—"],
+        ["Out for delivery",data?.summary.out_for_delivery??"—"],
+        ["Exceptions",data?.summary.exceptions??"—"],
+        ["Returning",data?.summary.returning??"—"],
+        ["Delivered",data?.summary.delivered??"—"],
+        ["Return receiving",data?.summary.returned_waiting_receiving??"—"],
       ].map(([label,value])=><article key={String(label)} className="rounded-2xl border border-[#e2e8e5] bg-white p-4"><p className="text-[7px] font-bold uppercase tracking-[.1em] text-[#87928d]">{label}</p><strong className="mt-3 block text-[22px] text-[#17231f]">{value}</strong></article>)}
     </section>
 
@@ -166,12 +160,17 @@ export function LiveDeliveryMonitoringWorkspace(){
 
     <section className="rounded-2xl border border-[#e2e8e5] bg-white">
       <div className="flex flex-col gap-3 border-b p-4 lg:flex-row lg:items-center lg:justify-between">
-        <input value={query} onChange={event=>setQuery(event.target.value)} placeholder="Search order / customer / courier / tracking" className="h-10 w-full max-w-md rounded-xl border px-3 text-[9px] outline-none"/>
-        <div className="flex flex-wrap gap-2">{["Active","Exceptions","Returning","Delivered","Returned","All"].map(label=><button key={label} onClick={()=>setView(label)} className={`h-8 rounded-lg border px-3 text-[7.5px] font-bold ${view===label?"bg-[#edf3f4] text-[#315e64]":"bg-white text-[#738079]"}`}>{label}</button>)}</div>
+        <input value={query} disabled={saving} onChange={event=>change(1,view,event.target.value)} placeholder="Search order / customer / courier / tracking" className="h-10 w-full max-w-md rounded-xl border px-3 text-[9px] outline-none"/>
+        <div className="flex flex-wrap gap-2">{["Active","Exceptions","Returning","Delivered","Returned","All"].map(label=><button key={label} disabled={saving} onClick={()=>change(1,label,query)} className={`h-8 rounded-lg border px-3 text-[7.5px] font-bold ${view===label?"bg-[#edf3f4] text-[#315e64]":"bg-white text-[#738079]"}`}>{label}</button>)}</div>
       </div>
 
+      <div className="flex flex-wrap gap-4 border-b p-4 text-xs">
+        <button disabled={loading||saving||!data?.pagination.has_previous} onClick={()=>change((data?.pagination.page??1)-1,view,query)}>Previous</button>
+        <span>{loading?"Loading…":data?`${data.pagination.total} matches · ${data.pagination.page}/${data.pagination.total_pages}`:"Unavailable"}</span>
+        <button disabled={loading||saving||!data?.pagination.has_next} onClick={()=>change((data?.pagination.page??1)+1,view,query)}>Next</button>
+      </div>
       <div className="divide-y">
-        {rows.length===0?<div className="p-6 text-[9px] text-[#87928d]">No shipment matches this view.</div>:rows.map(row=><div key={row.order_id} className="p-4">
+        {loading?<div className="p-6 text-xs">Loading shipments…</div>:rows.length===0?<div className="p-6 text-[9px] text-[#87928d]">No shipment matches this view.</div>:rows.map(row=><div key={row.order_id} className="p-4">
           <div className="flex flex-col gap-4 xl:flex-row xl:items-center xl:justify-between">
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
@@ -181,7 +180,7 @@ export function LiveDeliveryMonitoringWorkspace(){
               </div>
               <p className="mt-1 text-[7.5px] text-[#7d8983]">{row.provider} · {row.tracking_code||row.consignment_id||"No tracking"} · COD {money(row.cod_amount)} · Last movement {dateText(row.last_movement_at)}</p>
               {row.latest_failure_reason?<p className="mt-1 text-[7.5px] text-rose-700">Failure: {REASON_LABELS[row.latest_failure_reason]||row.latest_failure_reason.replaceAll("_"," ")}</p>:null}
-              {row.exception?<p className="mt-1 text-[7.5px] leading-4 text-rose-700">{row.exception.message}</p>:null}
+              {row.exceptions.map(ex=><p key={ex.id} className="mt-1 text-[7.5px] leading-4 text-rose-700">{ex.severity.toUpperCase()} · {ex.message}</p>)}
               {row.order_status==="returned"&&row.return_receipt_status!=="completed"?<p className="mt-1 text-[7.5px] font-semibold text-amber-700">Returned to merchant — physical Return Receiving still pending.</p>:null}
             </div>
             <div className="flex shrink-0 gap-2">

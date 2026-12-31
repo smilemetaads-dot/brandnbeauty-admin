@@ -29,12 +29,14 @@ export type DeliveryShipment = {
     first_detected_at: string | null;
     last_detected_at: string | null;
   } | null;
+  exceptions: NonNullable<DeliveryShipment['exception']>[];
   return_receipt_status: string | null;
   return_received_at: string | null;
   return_inspected_at: string | null;
 };
 
 export type DeliveryMonitoringData = {
+  pagination:{page:number;page_size:number;total:number;total_pages:number;has_previous:boolean;has_next:boolean};
   summary: {
     active: number;
     in_transit: number;
@@ -59,11 +61,12 @@ async function request(
   method:"GET"|"POST",
   body?:Record<string,unknown>,
   signal?:AbortSignal,
+  query?:{page:number;view:string;search:string},
 ){
-  const response=await fetch(ENDPOINT,{
+  const response=await fetch(query?ENDPOINT+'?'+new URLSearchParams({page:String(query.page),page_size:'50',view:query.view}):ENDPOINT,{
     method,
     cache:"no-store",
-    headers:adminAuthHeaders({"Content-Type":"application/json"}),
+    headers:adminAuthHeaders({"Content-Type":"application/json",...(query?.search?{"X-Order-Search":encodeURIComponent(query.search)}:{})}),
     body:method==="POST"?JSON.stringify(body??{}):undefined,
     signal,
   });
@@ -83,8 +86,9 @@ async function request(
 
 export async function loadDeliveryMonitoring(
   signal?:AbortSignal,
+  query?:{page:number;view:string;search:string},
 ):Promise<DeliveryMonitoringData>{
-  return await request("GET",undefined,signal) as unknown as DeliveryMonitoringData;
+  return await request("GET",undefined,signal,query) as unknown as DeliveryMonitoringData;
 }
 
 export async function recordDeliveryStatus(input:{

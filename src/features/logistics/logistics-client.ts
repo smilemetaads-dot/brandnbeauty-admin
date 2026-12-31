@@ -35,6 +35,7 @@ export type LogisticsOrderRecord = {
   packed_at: string | null;
   paid_amount: number;
   payment_status: string;
+  payment_method?:string;
   returned_at: string | null;
   shipped_at: string | null;
   shipping_address: string | null;
@@ -60,6 +61,7 @@ type ApiLogisticsOrder = {
   order_status?: string | null;
   paid_amount?: number | string | null;
   payment_status?: string | null;
+  payment_method?:string|null;
   phone?: string | null;
   shipping_address?: string | null;
   status?: string | null;
@@ -156,6 +158,7 @@ export function normalizeLogisticsOrder(order: ApiLogisticsOrder): LogisticsOrde
       ? (order.updated_at ?? null)
       : null,
     paid_amount: paidAmount,
+    payment_method:order.payment_method??undefined,
     payment_status: normalizeStatus(order.payment_status, "cod_pending"),
     returned_at: orderStatus === "returned" ? (order.updated_at ?? null) : null,
     shipped_at: orderStatus === "shipped" ? (order.updated_at ?? null) : null,
@@ -319,3 +322,13 @@ export async function syncCourierStatus(input: {
   return payload;
 }
 
+
+export type LogisticsPageData={orders:LogisticsOrderRecord[];summary:{packed:number;shipped:number;delivered:number;returned:number;packed_units:number|null};pagination:{page:number;page_size:number;total:number;total_pages:number;has_next:boolean;has_previous:boolean}};
+export async function fetchLogisticsPage(input:{page:number;status:string;search:string},signal?:AbortSignal):Promise<LogisticsPageData>{
+  const params=new URLSearchParams({page:String(input.page),page_size:"30",status:input.status});
+  const response=await fetch(LOGISTICS_META_ENDPOINT+"?"+params,{cache:"no-store",headers:adminAuthHeaders(input.search?{"X-Order-Search":encodeURIComponent(input.search)}:{}),signal});
+  const payload=await response.json() as Omit<LogisticsPageData,"orders">&{success:boolean;message?:string;orders:ApiLogisticsOrder[]};
+  if(!response.ok||!payload.success||!payload.pagination||!payload.summary||!Array.isArray(payload.orders))throw new Error(payload.message||"Paged logistics feed unavailable; paired backend required.");
+  const orders=await Promise.all(payload.orders.map(async raw=>{const order=normalizeLogisticsOrder(raw);return ["packed","shipped"].includes(order.order_status)?{...order,order_items:await fetchOrderItems(order.id,signal)}:order;}));
+  return {...payload,orders};
+}
