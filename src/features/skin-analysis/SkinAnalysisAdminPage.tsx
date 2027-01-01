@@ -2,13 +2,9 @@
 
 import { useCallback, useEffect, useState } from "react";
 
-const API_BASE =
-  process.env.NEXT_PUBLIC_BNB_API_BASE_URL ||
-  process.env.NEXT_PUBLIC_BACKEND_URL ||
-  "http://localhost/BrandnBeauty/brandnbeauty-backend";
+import { bnbApiUrl } from "@/lib/bnb-api";
 
-const api = (path: string) =>
-  `${API_BASE.replace(/\/+$/, "")}/${path.replace(/^\/+/, "")}`;
+const api = (path: string) => bnbApiUrl(path);
 
 type Settings = {
   system_enabled: boolean;
@@ -32,6 +28,15 @@ type Summary = {
   face_too_small?: number;
   avg_latency_ms?: number | null;
   estimated_units?: number;
+  known_units?: number;
+  unknown_usage_count?: number;
+  provider_attempts?: number;
+  answer_only_results?: number;
+  photo_results?: number;
+  contactable_leads?: number;
+  open_contactable_leads?: number;
+  converted_contactable_leads?: number;
+  review_only_leads?: number;
   estimated_cost_bdt?: number;
   passport_saves?: number;
   product_clicks?: number;
@@ -49,10 +54,20 @@ type Funnel = {
   passport_saved?: number;
 };
 
+type AdvisorLead = {
+  id: number; public_session_id: string; channel: string; contact_name: string | null;
+  phone: string | null; contact_consent_recorded?: boolean; pilot_verified?: boolean;
+  status: string; created_at: string; updated_at?: string; top_concern?: string | null;
+};
+
+const leadStatuses = ["new", "contacted", "in_conversation", "follow_up", "converted", "closed"] as const;
+type LeadStatus = typeof leadStatuses[number];
+
 type MetricsResponse = {
   success?: boolean;
   summary?: Summary;
   funnel?: Funnel;
+  recent_handoffs?: AdvisorLead[];
   error?: string;
 };
 
@@ -133,17 +148,22 @@ export default function SkinAnalysisAdminPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState("");
+  const [leadSaving, setLeadSaving] = useState<number | null>(null);
+  const [leadDrafts, setLeadDrafts] = useState<Record<number, LeadStatus>>({});
 
   const load = useCallback(async () => {
     setLoading(true);
     setNotice("");
+    setCanManage(false);
+    setMetrics(null);
+    setLeadDrafts({});
     try {
       const [m, s] = await Promise.all([
-        fetch(api("php/skin-analysis/admin/metrics.php?range=30d"), {
+        fetch(api("skin-analysis/admin/metrics.php?range=30d"), {
           cache: "no-store",
           headers: authHeaders(),
         }),
-        fetch(api("php/skin-analysis/admin/get_settings.php"), {
+        fetch(api("skin-analysis/admin/get_settings.php"), {
           cache: "no-store",
           headers: authHeaders(),
         }),
@@ -152,9 +172,9 @@ export default function SkinAnalysisAdminPage() {
       const md = (await m.json()) as MetricsResponse;
       const sd = (await s.json()) as SettingsResponse;
 
-      setMetrics(md);
+      setMetrics(m.ok && md.success ? md : null);
       if (sd.settings) setSettings(sd.settings);
-      setCanManage(Boolean(sd.can_manage && s.ok));
+      setCanManage(Boolean(sd.can_manage && s.ok && m.ok && md.success));
 
       if (!m.ok || !s.ok) {
         setNotice(
@@ -178,7 +198,7 @@ export default function SkinAnalysisAdminPage() {
     setSaving(true);
     setNotice("");
     try {
-      const response = await fetch(api("php/skin-analysis/admin/update_settings.php"), {
+      const response = await fetch(api("skin-analysis/admin/update_settings.php"), {
         method: "POST",
         headers: authHeaders({ "content-type": "application/json" }),
         body: JSON.stringify(next),
@@ -187,6 +207,7 @@ export default function SkinAnalysisAdminPage() {
       const data = (await response.json()) as SettingsResponse;
       if (!response.ok || !data.settings) {
         setNotice(data.error || "Settings update was rejected.");
+        void load();
         return;
       }
 
@@ -194,6 +215,7 @@ export default function SkinAnalysisAdminPage() {
       setNotice("Skin Analysis controls updated.");
     } catch {
       setNotice("Could not update Skin Analysis controls.");
+      void load();
     } finally {
       setSaving(false);
     }
@@ -205,7 +227,29 @@ export default function SkinAnalysisAdminPage() {
     void save(next);
   }
 
+  async function saveLead(lead: AdvisorLead) {
+    const next = leadDrafts[lead.id];
+    if (!canManage || leadSaving !== null || !lead.contact_consent_recorded || !next || next === lead.status) return;
+    setLeadSaving(lead.id);
+    setNotice("");
+    try {
+      const r = await fetch(api("skin-analysis/admin/update_handoff.php"), {
+        method: "POST", headers: authHeaders({ "content-type": "application/json" }),
+        body: JSON.stringify({ id: lead.id, status: next, expected_status: lead.status }),
+      });
+      const body = await r.json();
+      if (!r.ok || !body.success) throw new Error("Lead status not saved. Refresh and review.");
+      await load();
+      setNotice("Advisor lead status saved.");
+    } catch {
+      setNotice("Lead status not saved. Refresh and review.");
+    } finally {
+      setLeadSaving(null);
+    }
+  }
+
   const summary = metrics?.summary || {};
+  const metric = (value: number | undefined) => metrics && value !== undefined ? value : "—";
   const funnel = metrics?.funnel || {};
   const blocked =
     settings.hard_kill_switch ||
@@ -243,13 +287,13 @@ export default function SkinAnalysisAdminPage() {
             : "border-emerald-200 bg-emerald-50 text-emerald-800"
         }`}
       >
-        <strong>{blocked ? "Provider protected / blocked" : "Provider enabled"}</strong>
+        <strong>{!canManage ? "Provider status unavailable" : blocked ? "Provider protected / blocked" : "Provider configured"}</strong>
         <span className="ml-2">
-          {settings.hard_kill_switch
+          {!canManage ? "Sign in or refresh to read settings." : settings.hard_kill_switch
             ? "Hard Kill is ON."
             : blocked
               ? "Questions-only fallback should remain available."
-              : "Live provider calls are allowed."}
+              : "Selfie still requires a valid invitation and available free quota."}
         </span>
       </div>
 
@@ -261,14 +305,16 @@ export default function SkinAnalysisAdminPage() {
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {[
-          ["Analyses", summary.total ?? 0],
-          ["Success rate", `${Number(summary.success_rate || 0).toFixed(1)}%`],
-          ["Errors", summary.errors ?? 0],
-          ["Est. cost", `৳ ${Math.round(Number(summary.estimated_cost_bdt || 0)).toLocaleString("en-US")}`],
-          ["Retries", summary.retries ?? 0],
-          ["Face too small", summary.face_too_small ?? 0],
-          ["Add to Bag", summary.add_to_bag ?? 0],
-          ["Passport saves", summary.passport_saves ?? 0],
+          ["Analyses", metric(summary.total)],
+          ["Answers-only results", metric(summary.answer_only_results)],
+          ["Photo results", metric(summary.photo_results)],
+          ["Provider attempts", metric(summary.provider_attempts)],
+          ["Recorded units", metric(summary.known_units)],
+          ["Unknown usage", metric(summary.unknown_usage_count)],
+          ["Budget estimate (not bill)", metrics && summary.estimated_cost_bdt !== undefined ? `৳ ${Math.round(summary.estimated_cost_bdt).toLocaleString("en-US")}` : "—"],
+          ["Open consented leads", metric(summary.open_contactable_leads)],
+          ["Converted leads", metric(summary.converted_contactable_leads)],
+          ["Review-only leads", metric(summary.review_only_leads)],
         ].map(([label, value]) => (
           <div key={String(label)} className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
             <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">
@@ -343,8 +389,28 @@ export default function SkinAnalysisAdminPage() {
         </div>
       </section>
 
+      <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
+        <h2 className="text-lg font-semibold text-slate-900">Advisor follow-up queue</h2>
+        <p className="mt-1 text-xs text-slate-500">Latest 30 days; up to 12 prioritized records. Contact only when explicit consent is recorded. A converted status is an advisor note, not a verified sale.</p>
+        {!metrics ? <p className="mt-4 text-sm">Queue unavailable. Sign in or refresh.</p> : !metrics.recent_handoffs?.length ? <p className="mt-4 text-sm">No advisor handoffs in this period.</p> :
+          <div className="mt-4 overflow-x-auto"><table className="w-full min-w-[680px] text-left text-sm">
+            <thead><tr className="border-b text-slate-500"><th className="py-2">Lead</th><th>Concern</th><th>Contact</th><th>Status</th><th>Action</th></tr></thead>
+            <tbody>{metrics.recent_handoffs.map(lead => {
+              const consent = lead.contact_consent_recorded === true;
+              const draft = leadDrafts[lead.id] || lead.status;
+              return <tr key={lead.id} className="border-b align-top">
+                <td className="py-3 pr-3"><strong>{consent ? lead.contact_name || `Lead #${lead.id}` : `Lead #${lead.id}`}</strong><div className="text-xs text-slate-500">{lead.created_at} · {lead.channel}</div>{lead.pilot_verified && consent ? <span className="text-xs text-emerald-700">Verified selfie pilot</span> : null}</td>
+                <td className="py-3 pr-3">{lead.top_concern || "—"}</td>
+                <td className="py-3 pr-3">{consent ? lead.phone || "—" : <span className="text-xs text-amber-700">Review only · no consent evidence</span>}</td>
+                <td className="py-3 pr-3">{consent && canManage ? <select aria-label={`Lead ${lead.id} status`} className="rounded border p-2" value={draft} disabled={leadSaving !== null} onChange={e => {const value = e.target.value as LeadStatus; if(leadStatuses.includes(value)) setLeadDrafts(prev=>({...prev,[lead.id]:value}));}}>{leadStatuses.map(status=><option key={status} value={status}>{status.replaceAll("_"," ")}</option>)}</select> : lead.status}</td>
+                <td className="py-3"><button type="button" className="rounded border px-3 py-2 disabled:opacity-50" disabled={!consent || !canManage || leadSaving !== null || draft === lead.status} onClick={()=>void saveLead(lead)}>Save status</button></td>
+              </tr>;
+            })}</tbody>
+          </table></div>}
+      </section>
+
       <p className="text-xs text-slate-500">
-        Estimated cost remains an internal estimate until Perfect Corp unit consumption and production pricing are confirmed.
+        The budget estimate counts recorded provider attempts and conservatively estimates unknown attempt units. It is not the amount billed. Answers-only use does not consume YouCam units.
       </p>
     </main>
   );
