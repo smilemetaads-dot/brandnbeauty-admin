@@ -71,6 +71,16 @@ type MetricsResponse = {
   error?: string;
 };
 
+type PilotStatus = {
+  pilot_enabled: boolean; provider_allowed: boolean; issuance_enabled: boolean; issuance_ready: boolean;
+  free_snapshot_valid: boolean; over_capacity: boolean; maximum_attempts: number; reserved_attempts: number;
+  active_unclaimed: number; issuable_slots: number; units_per_attempt: number; reserved_units_budget: number;
+  recorded_units: number; unknown_usage_attempts: number; maximum_remaining_units: number;
+  last_verified_free_units: number | null; balance_verified_at: string | null; balance_snapshot_age_seconds: number | null;
+  last_verified_auto_refill_off: boolean; last_verified_paid_units_zero: boolean;
+  provider_attempts_today: number; provider_attempts_month: number; questions_only_available: boolean; provider_gate_reasons: string[];
+};
+
 type SettingsResponse = {
   success?: boolean;
   can_manage?: boolean;
@@ -144,6 +154,7 @@ function Toggle({
 export default function SkinAnalysisAdminPage() {
   const [settings, setSettings] = useState<Settings>(defaults);
   const [metrics, setMetrics] = useState<MetricsResponse | null>(null);
+  const [pilotStatus, setPilotStatus] = useState<PilotStatus | null>(null);
   const [canManage, setCanManage] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -156,9 +167,10 @@ export default function SkinAnalysisAdminPage() {
     setNotice("");
     setCanManage(false);
     setMetrics(null);
+    setPilotStatus(null);
     setLeadDrafts({});
     try {
-      const [m, s] = await Promise.all([
+      const [m, s, pilotResponse] = await Promise.all([
         fetch(api("skin-analysis/admin/metrics.php?range=30d"), {
           cache: "no-store",
           headers: authHeaders(),
@@ -167,6 +179,7 @@ export default function SkinAnalysisAdminPage() {
           cache: "no-store",
           headers: authHeaders(),
         }),
+        fetch(api("skin-analysis/admin/pilot_status.php"), { cache:"no-store", headers:authHeaders() }).catch(()=>null),
       ]);
 
       const md = (await m.json()) as MetricsResponse;
@@ -175,6 +188,7 @@ export default function SkinAnalysisAdminPage() {
       setMetrics(m.ok && md.success ? md : null);
       if (sd.settings) setSettings(sd.settings);
       setCanManage(Boolean(sd.can_manage && s.ok && m.ok && md.success));
+      if (pilotResponse?.ok) { const pd=await pilotResponse.json().catch(()=>null); if(pd?.success && pd.pilot) setPilotStatus(pd.pilot as PilotStatus); }
 
       if (!m.ok || !s.ok) {
         setNotice(
@@ -326,6 +340,37 @@ export default function SkinAnalysisAdminPage() {
           </div>
         ))}
       </div>
+
+      <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div><h2 className="text-lg font-semibold text-slate-900">Selfie pilot capacity</h2>
+            <p className="mt-1 text-xs text-slate-500">Read-only status of the invite-only pilot. No invitation is issued from this panel.</p></div>
+          <span className={`rounded-full px-3 py-1 text-xs font-bold ${pilotStatus?.issuance_ready ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-800"}`}>{!pilotStatus ? "STATUS UNAVAILABLE" : pilotStatus.issuance_ready ? "READY FOR VERIFIED INVITE" : "NEW INVITES NOT READY"}</span>
+        </div>
+        {!pilotStatus ? <p className="mt-4 text-sm text-slate-500">{loading ? "Loading pilot status…" : "Pilot status could not be verified. Refresh; do not assume remaining units."}</p> : <>
+          <div className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            {[
+              ["Reserved attempts", `${pilotStatus.reserved_attempts} / ${pilotStatus.maximum_attempts}`],
+              ["Unclaimed active invites", pilotStatus.active_unclaimed],
+              ["Unallocated slots", pilotStatus.issuable_slots],
+              ["Per attempt budget", `${pilotStatus.units_per_attempt} units`],
+              ["Reserved budget", `${pilotStatus.reserved_units_budget} units`],
+              ["Provider-recorded units", pilotStatus.recorded_units],
+              ["Unknown attempt usage", pilotStatus.unknown_usage_attempts],
+              ["Maximum remaining budget", `${pilotStatus.maximum_remaining_units} units`],
+            ].map(([label,value])=><div key={label} className="rounded-2xl bg-slate-50 p-4"><div className="text-xs text-slate-500">{label}</div><div className="mt-1 text-xl font-semibold">{value}</div></div>)}
+          </div>
+          <div className="mt-4 rounded-xl border border-slate-200 p-4 text-sm">
+            <p><strong>Last verified free balance:</strong> {pilotStatus.last_verified_free_units ?? "Unknown"}{pilotStatus.last_verified_free_units !== null ? " units" : ""}</p>
+            <p className="mt-1 text-xs text-slate-500">{pilotStatus.balance_verified_at || "No verified timestamp"} · {pilotStatus.free_snapshot_valid ? "Snapshot eligible (≤24 hours, adequate balance)" : "Snapshot stale or insufficient"}.</p>
+            <p className="mt-2">Auto-refill: {pilotStatus.last_verified_auto_refill_off ? "Off at verification" : "Not verified off"} · Paid units: {pilotStatus.last_verified_paid_units_zero ? "Zero at verification" : "Zero not verified"}</p>
+            <p className="mt-2">Provider: {pilotStatus.provider_allowed ? "Budget gate open" : "Budget gate closed"} · Questions-only: {pilotStatus.questions_only_available ? "Available" : "Unavailable"}.</p>
+            {pilotStatus.over_capacity || pilotStatus.recorded_units > pilotStatus.reserved_units_budget ? <p className="mt-2 text-sm font-bold text-rose-700">Review pilot quota discrepancy before issuing an invitation.</p> : null}
+            {!pilotStatus.provider_allowed && pilotStatus.provider_gate_reasons.length ? <p className="mt-2 text-xs text-amber-700">{pilotStatus.provider_gate_reasons.map(reason=>reason.replaceAll("_"," ")).join(" · ")}</p> : null}
+            <p className="mt-2 text-xs text-slate-500">This is a saved verification, not the live billing balance. Reserved units are a conservative ceiling; provider records can be incomplete. Questions-only results do not consume selfie units.</p>
+          </div>
+        </>}
+      </section>
 
       <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
         <div className="flex items-center justify-between gap-3">
